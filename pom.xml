@@ -523,9 +523,12 @@
                          the core adapter honors it. -->
                     <!-- Spring Boot's logging starter brings logback, and the shared test logging brings
                          log4j's SLF4J provider; SLF4J picks logback but prints five lines about the
-                         choice in every forked JVM. Naming logback makes the choice without them. -->
+                         choice in every forked JVM. Naming logback makes the choice without them.
+                         SLF4J still reports the named provider at its INFO level, one line on stderr
+                         in every forked JVM, which the build report counts as a warning; its internal
+                         verbosity at WARN keeps that line and still shows its warnings and errors. -->
                     <argLine>@{argLine} --enable-preview --enable-native-access=ALL-UNNAMED --sun-misc-unsafe-memory-access=allow -Djava.util.logging.manager=org.apache.logging.log4j.jul.LogManager -Dlog4j.jul.LoggerAdapter=org.apache.logging.log4j.jul.CoreLoggerAdapter -Dnet.bytebuddy.experimental=true
-                        -Dslf4j.provider=ch.qos.logback.classic.spi.LogbackServiceProvider
+                        -Dslf4j.provider=ch.qos.logback.classic.spi.LogbackServiceProvider -Dslf4j.internal.verbosity=WARN
                         --add-modules jdk.incubator.vector -Dorg.apache.lucene.vectorization.upperJavaFeatureVersion=27</argLine>
                 </configuration>
             </plugin>
