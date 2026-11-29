@@ -376,6 +376,14 @@
                 <version>3.8.1</version>
                 <executions>
                     <execution>
+                        <!-- Names each dependency's jar in a property, such as org.mockito:mockito-core:jar,
+                             for the test JVMs' argument line below. -->
+                        <id>dependency-jar-properties</id>
+                        <goals>
+                            <goal>properties</goal>
+                        </goals>
+                    </execution>
+                    <execution>
                         <id>unpack-tinkar-schema-proto</id>
                         <phase>initialize</phase>
                         <goals>
@@ -526,9 +534,13 @@
                          choice in every forked JVM. Naming logback makes the choice without them.
                          SLF4J still reports the named provider at its INFO level, one line on stderr
                          in every forked JVM, which the build report counts as a warning; its internal
-                         verbosity at WARN keeps that line and still shows its warnings and errors. -->
+                         verbosity at WARN keeps that line and still shows its warnings and errors.
+                         Mockito is loaded as an agent when the JVM starts, as its documentation asks: it
+                         otherwise attaches itself in every test JVM, and it and the JDK print five lines
+                         about the dynamic attach on stderr, which the build report counts as warnings. -->
                     <argLine>@{argLine} --enable-preview --enable-native-access=ALL-UNNAMED --sun-misc-unsafe-memory-access=allow -Djava.util.logging.manager=org.apache.logging.log4j.jul.LogManager -Dlog4j.jul.LoggerAdapter=org.apache.logging.log4j.jul.CoreLoggerAdapter -Dnet.bytebuddy.experimental=true
                         -Dslf4j.provider=ch.qos.logback.classic.spi.LogbackServiceProvider -Dslf4j.internal.verbosity=WARN
+                        -javaagent:${org.mockito:mockito-core:jar}
                         --add-modules jdk.incubator.vector -Dorg.apache.lucene.vectorization.upperJavaFeatureVersion=27</argLine>
                 </configuration>
             </plugin>
