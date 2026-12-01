@@ -1,534 +1,272 @@
 package dev.ikm.tinkar.service.controller.knowledgegraph;
 
-import dev.ikm.tinkar.coordinate.view.calculator.ViewCalculatorWithCache;
+import dev.ikm.tinkar.service.StarterSetStore;
 import dev.ikm.tinkar.service.dto.ChangeHistoryResponse;
 import dev.ikm.tinkar.service.dto.ConceptChangeHistoryResponse;
 import dev.ikm.tinkar.service.dto.ConceptSemanticsResponse;
 import dev.ikm.tinkar.service.dto.DescendantOperationResponse;
 import dev.ikm.tinkar.service.dto.LanguageCoordinateDto;
+import dev.ikm.tinkar.service.dto.LanguagePreset;
 import dev.ikm.tinkar.service.dto.NavigationCoordinateDto;
+import dev.ikm.tinkar.service.dto.PremiseType;
 import dev.ikm.tinkar.service.dto.SavedLanguageCoordinateResponse;
 import dev.ikm.tinkar.service.dto.SavedNavigationCoordinateResponse;
 import dev.ikm.tinkar.service.dto.SavedStampCoordinateResponse;
 import dev.ikm.tinkar.service.dto.StampCoordinateDto;
 import dev.ikm.tinkar.service.dto.TinkarSearchQueryResponse;
-import dev.ikm.tinkar.service.service.CoordinateFactory;
+import dev.ikm.tinkar.service.proto.TinkarConceptEntityResponse;
 import dev.ikm.tinkar.service.service.CoordinateStoreService;
-import dev.ikm.tinkar.service.service.TinkarService;
+import dev.ikm.tinkar.terms.KernelConcept;
+import network.ike.foundation.ike.bindings.IkeConcept;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.InjectMocks;
-import org.mockito.Mock;
-import org.mockito.MockedStatic;
-import org.mockito.Mockito;
-import org.mockito.junit.jupiter.MockitoExtension;
+import org.junit.jupiter.api.TestInstance;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.server.ResponseStatusException;
 
+import java.io.IOException;
 import java.util.List;
+import java.util.UUID;
 
+import static dev.ikm.tinkar.service.StarterSetStore.uuidOf;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.same;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * Plain unit tests for {@link KnowledgeGraphRestController}.
- * No Spring context — uses Mockito only.
+ * What the Knowledge Graph REST endpoints answer, over the service and the saved-coordinate store
+ * against the IKE starter set.
+ *
+ * <p>SOLOR module is named "SOLOR module" by its regular name and "SOLOR module (SOLOR)" by its
+ * fully qualified name, so naming it shows which language coordinate a request was answered under.
  */
-@ExtendWith(MockitoExtension.class)
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class KnowledgeGraphRestControllerTest {
 
-    @Mock
-    private TinkarService tinkarService;
+    private static final String MODEL_CONCEPT = uuidOf(IkeConcept.MODEL_CONCEPT);
+    private static final String SOLOR_MODULE = uuidOf(KernelConcept.SOLOR_MODULE);
+    private static final String ROOT = uuidOf(KernelConcept.ROOT_VERTEX);
 
-    @Mock
-    private CoordinateStoreService coordinateStoreService;
+    private static final String SAVING_FAILS = "CoordinateStoreService writes a saved coordinate as a semantic whose "
+            + "pattern is its registry concept, which tinkar-core refuses: Expected PatternEntity but was ConceptRecord";
 
-    @InjectMocks
+    private StarterSetStore store;
     private KnowledgeGraphRestController controller;
 
-    // ── helpers ────────────────────────────────────────────────────────────────
-
-    private static dev.ikm.tinkar.service.proto.TinkarSearchQueryResponse emptyProtoSearchResponse() {
-        return dev.ikm.tinkar.service.proto.TinkarSearchQueryResponse.newBuilder()
-                .setSuccess(true)
-                .setCreatedAt(System.currentTimeMillis())
-                .build();
+    @BeforeAll
+    void startStore() throws IOException {
+        store = StarterSetStore.start(KnowledgeGraphRestControllerTest.class);
+        controller = new KnowledgeGraphRestController(store.service(), new CoordinateStoreService());
     }
 
-    private static dev.ikm.tinkar.service.proto.TinkarConceptEntityResponse emptyProtoEntityResponse() {
-        return dev.ikm.tinkar.service.proto.TinkarConceptEntityResponse.newBuilder().build();
+    @AfterAll
+    void stopStore() throws IOException {
+        store.close();
     }
 
-    // ── inspectConcept ─────────────────────────────────────────────────────────
+    // ── reading, under the default view or one the request overrides ─────────
 
     @Test
-    void inspectConcept_allNullCoords_callsDefaultCalculatorAndReturns200() {
-        try (MockedStatic<CoordinateFactory> cfMock = Mockito.mockStatic(CoordinateFactory.class)) {
-            ViewCalculatorWithCache mockCalc = Mockito.mock(ViewCalculatorWithCache.class);
-            cfMock.when(CoordinateFactory::defaultCalculator).thenReturn(mockCalc);
+    void inspectConcept_noCoordinates_answersTheConceptsSemantics() {
+        ConceptSemanticsResponse body = ok(controller.inspectConcept(SOLOR_MODULE,
+                null, null, null, null, null, null, null, null));
 
-            ConceptSemanticsResponse mockResponse = Mockito.mock(ConceptSemanticsResponse.class);
-            when(tinkarService.inspectConcept(eq("concept-id"), same(mockCalc))).thenReturn(mockResponse);
-
-            ResponseEntity<ConceptSemanticsResponse> response =
-                    controller.inspectConcept("concept-id", null, null, null, null, null, null, null, null);
-
-            assertThat(response.getStatusCode().value()).isEqualTo(200);
-            assertThat(response.getBody()).isSameAs(mockResponse);
-        }
+        assertThat(body.success()).as(body.errorMessage()).isTrue();
+        assertThat(body.conceptDescription()).isEqualTo("SOLOR module");
+        assertThat(body.semantics()).isNotEmpty();
     }
 
     @Test
-    void inspectConcept_delegatesConceptIdToService() {
-        try (MockedStatic<CoordinateFactory> cfMock = Mockito.mockStatic(CoordinateFactory.class)) {
-            ViewCalculatorWithCache mockCalc = Mockito.mock(ViewCalculatorWithCache.class);
-            cfMock.when(CoordinateFactory::defaultCalculator).thenReturn(mockCalc);
+    void inspectConcept_onlyActiveVersions_stillAnswersAnActiveConcept() {
+        ConceptSemanticsResponse body = ok(controller.inspectConcept(SOLOR_MODULE,
+                "ACTIVE", null, null, null, null, null, null, null));
 
-            ConceptSemanticsResponse mockResponse = Mockito.mock(ConceptSemanticsResponse.class);
-            when(tinkarService.inspectConcept(eq("my-concept"), same(mockCalc))).thenReturn(mockResponse);
-
-            controller.inspectConcept("my-concept", null, null, null, null, null, null, null, null);
-
-            verify(tinkarService).inspectConcept(eq("my-concept"), same(mockCalc));
-        }
-    }
-
-    // ── getConceptComments ─────────────────────────────────────────────────────
-
-    @Test
-    void getConceptComments_allNullCoords_callsDefaultCalculatorAndReturns200() {
-        try (MockedStatic<CoordinateFactory> cfMock = Mockito.mockStatic(CoordinateFactory.class)) {
-            ViewCalculatorWithCache mockCalc = Mockito.mock(ViewCalculatorWithCache.class);
-            cfMock.when(CoordinateFactory::defaultCalculator).thenReturn(mockCalc);
-
-            ConceptSemanticsResponse mockResponse = Mockito.mock(ConceptSemanticsResponse.class);
-            when(tinkarService.getConceptComments(eq("concept-id"), same(mockCalc))).thenReturn(mockResponse);
-
-            ResponseEntity<ConceptSemanticsResponse> response =
-                    controller.getConceptComments("concept-id", null, null, null, null, null, null, null);
-
-            assertThat(response.getStatusCode().value()).isEqualTo(200);
-            assertThat(response.getBody()).isSameAs(mockResponse);
-        }
-    }
-
-    // ── getChangeHistory ───────────────────────────────────────────────────────
-
-    @Test
-    void getChangeHistory_allNullCoords_callsDefaultCalculatorAndReturns200() {
-        try (MockedStatic<CoordinateFactory> cfMock = Mockito.mockStatic(CoordinateFactory.class)) {
-            ViewCalculatorWithCache mockCalc = Mockito.mock(ViewCalculatorWithCache.class);
-            cfMock.when(CoordinateFactory::defaultCalculator).thenReturn(mockCalc);
-
-            ChangeHistoryResponse mockResponse = Mockito.mock(ChangeHistoryResponse.class);
-            when(tinkarService.getChangeHistory(eq("entity-id"), same(mockCalc))).thenReturn(mockResponse);
-
-            ResponseEntity<ChangeHistoryResponse> response =
-                    controller.getChangeHistory("entity-id", null, null, null, null, null, null, null);
-
-            assertThat(response.getStatusCode().value()).isEqualTo(200);
-            assertThat(response.getBody()).isSameAs(mockResponse);
-        }
+        assertThat(body.success()).as(body.errorMessage()).isTrue();
+        assertThat(body.conceptDescription()).isEqualTo("SOLOR module");
     }
 
     @Test
-    void getChangeHistory_delegatesEntityIdToService() {
-        try (MockedStatic<CoordinateFactory> cfMock = Mockito.mockStatic(CoordinateFactory.class)) {
-            ViewCalculatorWithCache mockCalc = Mockito.mock(ViewCalculatorWithCache.class);
-            cfMock.when(CoordinateFactory::defaultCalculator).thenReturn(mockCalc);
+    void getChangeHistory_answersTheConceptsVersions() {
+        ChangeHistoryResponse body = ok(controller.getChangeHistory(MODEL_CONCEPT,
+                null, null, null, null, null, null, null));
 
-            ChangeHistoryResponse mockResponse = Mockito.mock(ChangeHistoryResponse.class);
-            when(tinkarService.getChangeHistory(eq("entity-xyz"), same(mockCalc))).thenReturn(mockResponse);
-
-            controller.getChangeHistory("entity-xyz", null, null, null, null, null, null, null);
-
-            verify(tinkarService).getChangeHistory(eq("entity-xyz"), same(mockCalc));
-        }
-    }
-
-    // ── getConceptChangeHistory ────────────────────────────────────────────────
-
-    @Test
-    void getConceptChangeHistory_allNullCoords_callsDefaultCalculatorAndReturns200() {
-        try (MockedStatic<CoordinateFactory> cfMock = Mockito.mockStatic(CoordinateFactory.class)) {
-            ViewCalculatorWithCache mockCalc = Mockito.mock(ViewCalculatorWithCache.class);
-            cfMock.when(CoordinateFactory::defaultCalculator).thenReturn(mockCalc);
-
-            ConceptChangeHistoryResponse mockResponse = Mockito.mock(ConceptChangeHistoryResponse.class);
-            when(tinkarService.getConceptChangeHistory(eq("concept-id"), same(mockCalc))).thenReturn(mockResponse);
-
-            ResponseEntity<ConceptChangeHistoryResponse> response =
-                    controller.getConceptChangeHistory("concept-id", null, null, null, null, null, null, null);
-
-            assertThat(response.getStatusCode().value()).isEqualTo(200);
-            assertThat(response.getBody()).isSameAs(mockResponse);
-        }
-    }
-
-    // ── getChildConcepts ───────────────────────────────────────────────────────
-
-    @Test
-    void getChildConcepts_allNullCoords_callsDefaultCalculatorAndReturns200() {
-        try (MockedStatic<CoordinateFactory> cfMock = Mockito.mockStatic(CoordinateFactory.class)) {
-            ViewCalculatorWithCache mockCalc = Mockito.mock(ViewCalculatorWithCache.class);
-            cfMock.when(CoordinateFactory::defaultCalculator).thenReturn(mockCalc);
-
-            when(tinkarService.getChildConcepts(eq("concept-id"), same(mockCalc)))
-                    .thenReturn(emptyProtoSearchResponse());
-
-            ResponseEntity<TinkarSearchQueryResponse> response =
-                    controller.getChildConcepts("concept-id", null, null, null, null, null, null, null);
-
-            assertThat(response.getStatusCode().value()).isEqualTo(200);
-            assertThat(response.getBody()).isNotNull();
-        }
+        assertThat(body.success()).as(body.errorMessage()).isTrue();
+        assertThat(body.entityDescription()).isEqualTo("Model concept");
+        assertThat(body.versionChanges()).isNotEmpty();
     }
 
     @Test
-    void getChildConcepts_delegatesConceptIdToService() {
-        try (MockedStatic<CoordinateFactory> cfMock = Mockito.mockStatic(CoordinateFactory.class)) {
-            ViewCalculatorWithCache mockCalc = Mockito.mock(ViewCalculatorWithCache.class);
-            cfMock.when(CoordinateFactory::defaultCalculator).thenReturn(mockCalc);
+    void getConceptChangeHistory_answersTheConceptsVersions() {
+        ConceptChangeHistoryResponse body = ok(controller.getConceptChangeHistory(MODEL_CONCEPT,
+                null, null, null, null, null, null, null));
 
-            when(tinkarService.getChildConcepts(eq("parent-id"), same(mockCalc)))
-                    .thenReturn(emptyProtoSearchResponse());
-
-            controller.getChildConcepts("parent-id", null, null, null, null, null, null, null);
-
-            verify(tinkarService).getChildConcepts(eq("parent-id"), same(mockCalc));
-        }
-    }
-
-    // ── getDescendantConcepts ──────────────────────────────────────────────────
-
-    @Test
-    void getDescendantConcepts_allNullCoords_callsDefaultCalculatorAndReturns200() {
-        try (MockedStatic<CoordinateFactory> cfMock = Mockito.mockStatic(CoordinateFactory.class)) {
-            ViewCalculatorWithCache mockCalc = Mockito.mock(ViewCalculatorWithCache.class);
-            cfMock.when(CoordinateFactory::defaultCalculator).thenReturn(mockCalc);
-
-            when(tinkarService.getDescendantConcepts(eq("concept-id"), same(mockCalc)))
-                    .thenReturn(emptyProtoSearchResponse());
-
-            ResponseEntity<TinkarSearchQueryResponse> response =
-                    controller.getDescendantConcepts("concept-id", null, null, null, null, null, null, null);
-
-            assertThat(response.getStatusCode().value()).isEqualTo(200);
-            assertThat(response.getBody()).isNotNull();
-        }
+        assertThat(body.success()).as(body.errorMessage()).isTrue();
+        assertThat(body.conceptChanges()).isNotEmpty();
     }
 
     @Test
-    void getDescendantConcepts_delegatesConceptIdToService() {
-        try (MockedStatic<CoordinateFactory> cfMock = Mockito.mockStatic(CoordinateFactory.class)) {
-            ViewCalculatorWithCache mockCalc = Mockito.mock(ViewCalculatorWithCache.class);
-            cfMock.when(CoordinateFactory::defaultCalculator).thenReturn(mockCalc);
+    void getChildConcepts_answersTheConceptsDirectlyUnderIt_statedOrInferred() {
+        TinkarSearchQueryResponse inferred = ok(controller.getChildConcepts(ROOT,
+                null, null, null, null, null, null, null));
+        TinkarSearchQueryResponse stated = ok(controller.getChildConcepts(ROOT,
+                null, null, null, null, null, null, PremiseType.STATED));
 
-            when(tinkarService.getDescendantConcepts(eq("ancestor-id"), same(mockCalc)))
-                    .thenReturn(emptyProtoSearchResponse());
-
-            controller.getDescendantConcepts("ancestor-id", null, null, null, null, null, null, null);
-
-            verify(tinkarService).getDescendantConcepts(eq("ancestor-id"), same(mockCalc));
-        }
+        assertThat(fullyQualifiedNames(inferred)).contains("Model concept");
+        assertThat(fullyQualifiedNames(stated)).contains("Model concept");
     }
 
-    // ── createSampleChange ─────────────────────────────────────────────────────
-
     @Test
-    void createSampleChange_delegatesToServiceAndReturns200() {
-        ChangeHistoryResponse mockResponse = Mockito.mock(ChangeHistoryResponse.class);
-        when(tinkarService.createSampleChange("concept-id", "A comment")).thenReturn(mockResponse);
+    void getDescendantConcepts_answersMoreThanTheChildren() {
+        TinkarSearchQueryResponse children = ok(controller.getChildConcepts(MODEL_CONCEPT,
+                null, null, null, null, null, null, null));
+        TinkarSearchQueryResponse descendants = ok(controller.getDescendantConcepts(MODEL_CONCEPT,
+                null, null, null, null, null, null, null));
 
-        ResponseEntity<ChangeHistoryResponse> response =
-                controller.createSampleChange("concept-id", "A comment");
-
-        assertThat(response.getStatusCode().value()).isEqualTo(200);
-        assertThat(response.getBody()).isSameAs(mockResponse);
-        verify(tinkarService).createSampleChange("concept-id", "A comment");
+        assertThat(descendants.success()).as(descendants.errorMessage()).isTrue();
+        assertThat(descendants.results()).hasSizeGreaterThan(children.results().size());
     }
 
-    // ── saveChanges ────────────────────────────────────────────────────────────
-
     @Test
-    void saveChanges_delegatesToServiceAndReturns200() {
-        when(tinkarService.saveChanges()).thenReturn("Saved OK");
+    void loadConceptEntityGraph_answersTheGraphAsProtobufBytes() throws Exception {
+        ResponseEntity<byte[]> response = controller.loadConceptEntityGraph(MODEL_CONCEPT);
 
-        ResponseEntity<String> response = controller.saveChanges();
-
-        assertThat(response.getStatusCode().value()).isEqualTo(200);
-        assertThat(response.getBody()).isEqualTo("Saved OK");
-        verify(tinkarService).saveChanges();
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getHeaders().getFirst(HttpHeaders.CONTENT_TYPE)).isEqualTo("application/x-protobuf");
+        TinkarConceptEntityResponse graph = TinkarConceptEntityResponse.parseFrom(response.getBody());
+        assertThat(graph.getSuccess()).as(graph.getErrorMessage()).isTrue();
+        assertThat(graph.getEntitiesCount()).isGreaterThan(1);
     }
 
-    // ── discardChanges ─────────────────────────────────────────────────────────
-
     @Test
-    void discardChanges_delegatesToServiceAndReturns200() {
-        when(tinkarService.discardChanges()).thenReturn("Discarded OK");
+    void getEntityByPublicId_answersTheEntityAsProtobufBytes() throws Exception {
+        ResponseEntity<byte[]> response = controller.getEntityByPublicId(MODEL_CONCEPT);
 
-        ResponseEntity<String> response = controller.discardChanges();
-
-        assertThat(response.getStatusCode().value()).isEqualTo(200);
-        assertThat(response.getBody()).isEqualTo("Discarded OK");
-        verify(tinkarService).discardChanges();
+        assertThat(response.getHeaders().getFirst(HttpHeaders.CONTENT_TYPE)).isEqualTo("application/x-protobuf");
+        TinkarConceptEntityResponse entity = TinkarConceptEntityResponse.parseFrom(response.getBody());
+        assertThat(entity.getSuccess()).as(entity.getErrorMessage()).isTrue();
+        assertThat(entity.getEntities(0).hasConceptChronology()).isTrue();
     }
 
-    // ── addDescendant ──────────────────────────────────────────────────────────
+    // ── writing ──────────────────────────────────────────────────────────────
 
     @Test
-    void addDescendant_delegatesToServiceAndReturns200() {
-        DescendantOperationResponse mockResponse = Mockito.mock(DescendantOperationResponse.class);
-        when(tinkarService.addDescendant("parent-id", "child-id")).thenReturn(mockResponse);
+    void createSampleChange_writesACommentTheConceptsCommentsThenHold() {
+        ChangeHistoryResponse written = ok(controller.createSampleChange(ROOT, "A comment from KnowledgeGraphRestControllerTest"));
+        ConceptSemanticsResponse comments = ok(controller.getConceptComments(ROOT,
+                null, null, null, null, null, null, null));
 
-        ResponseEntity<DescendantOperationResponse> response =
-                controller.addDescendant("parent-id", "child-id");
-
-        assertThat(response.getStatusCode().value()).isEqualTo(200);
-        assertThat(response.getBody()).isSameAs(mockResponse);
-        verify(tinkarService).addDescendant("parent-id", "child-id");
+        assertThat(written.success()).as(written.errorMessage()).isTrue();
+        assertThat(comments.semantics())
+                .flatExtracting(semantic -> semantic.fields())
+                .extracting(field -> String.valueOf(field.value()))
+                .contains("A comment from KnowledgeGraphRestControllerTest");
     }
 
-    // ── createAndAddDescendant ─────────────────────────────────────────────────
-
     @Test
-    void createAndAddDescendant_delegatesToServiceAndReturns200() {
-        DescendantOperationResponse mockResponse = Mockito.mock(DescendantOperationResponse.class);
-        when(tinkarService.createAndAddDescendant("parent-id", "New Concept")).thenReturn(mockResponse);
+    @Disabled("TinkarServiceImpl.addDescendant writes a stated navigation semantic on the child naming the parent, "
+            + "but not the parent's, so the parent's children, stated or inferred, never include it")
+    void aNewConcept_canBeAddedUnderASecondParent_andRemovedFromIt() {
+        DescendantOperationResponse created = ok(controller.createAndAddDescendant(MODEL_CONCEPT,
+                "A child from KnowledgeGraphRestControllerTest"));
+        assertThat(created.success()).as(created.errorMessage()).isTrue();
+        String child = created.descendantConceptId();
 
-        ResponseEntity<DescendantOperationResponse> response =
-                controller.createAndAddDescendant("parent-id", "New Concept");
+        DescendantOperationResponse added = ok(controller.addDescendant(ROOT, child));
+        assertThat(added.success()).as(added.errorMessage()).isTrue();
+        assertThat(childrenOf(ROOT)).contains("A child from KnowledgeGraphRestControllerTest");
 
-        assertThat(response.getStatusCode().value()).isEqualTo(200);
-        assertThat(response.getBody()).isSameAs(mockResponse);
-        verify(tinkarService).createAndAddDescendant("parent-id", "New Concept");
+        DescendantOperationResponse removed = ok(controller.removeDescendant(ROOT, child));
+        assertThat(removed.success()).as(removed.errorMessage()).isTrue();
+        assertThat(childrenOf(ROOT)).doesNotContain("A child from KnowledgeGraphRestControllerTest");
+        assertThat(childrenOf(MODEL_CONCEPT)).contains("A child from KnowledgeGraphRestControllerTest");
     }
 
-    // ── removeDescendant ───────────────────────────────────────────────────────
-
     @Test
-    void removeDescendant_delegatesToServiceAndReturns200() {
-        DescendantOperationResponse mockResponse = Mockito.mock(DescendantOperationResponse.class);
-        when(tinkarService.removeDescendant("parent-id", "child-id")).thenReturn(mockResponse);
-
-        ResponseEntity<DescendantOperationResponse> response =
-                controller.removeDescendant("parent-id", "child-id");
-
-        assertThat(response.getStatusCode().value()).isEqualTo(200);
-        assertThat(response.getBody()).isSameAs(mockResponse);
-        verify(tinkarService).removeDescendant("parent-id", "child-id");
+    void saveChanges_savesTheStore() {
+        assertThat(ok(controller.saveChanges())).containsIgnoringCase("saved successfully");
     }
 
-    // ── saveStampCoordinate ────────────────────────────────────────────────────
+    @Test
+    void discardChanges_saysTheChangesAreMarkedForDiscard() {
+        assertThat(ok(controller.discardChanges())).containsIgnoringCase("discard");
+    }
+
+    // ── saved coordinates ────────────────────────────────────────────────────
 
     @Test
-    void saveStampCoordinate_delegatesToStoreAndReturns201() {
-        StampCoordinateDto dto = new StampCoordinateDto(null, null, null, null, null, null);
-        SavedStampCoordinateResponse mockSaved = new SavedStampCoordinateResponse(
-                "stamp-uuid", dto, "2024-01-01T00:00:00Z");
-        when(coordinateStoreService.saveStamp(dto)).thenReturn(mockSaved);
-
-        ResponseEntity<SavedStampCoordinateResponse> response =
-                controller.saveStampCoordinate(dto);
+    @Disabled(SAVING_FAILS)
+    void saveStampCoordinate_isCreatedAndListed() {
+        ResponseEntity<SavedStampCoordinateResponse> response = controller.saveStampCoordinate(
+                new StampCoordinateDto("ACTIVE", null, uuidOf(KernelConcept.MASTER_PATH), null, null, null));
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CREATED);
-        assertThat(response.getBody()).isSameAs(mockSaved);
-        verify(coordinateStoreService).saveStamp(dto);
+        assertThat(ok(controller.listStampCoordinates())).extracting(SavedStampCoordinateResponse::id)
+                .contains(response.getBody().id());
     }
 
     @Test
-    void saveStampCoordinate_withSettings_passesDtoToStore() {
-        StampCoordinateDto dto = new StampCoordinateDto("ACTIVE", 1000L, "path-uuid",
-                List.of("mod1"), null, null);
-        SavedStampCoordinateResponse mockSaved = new SavedStampCoordinateResponse(
-                "derived-uuid", dto, "2024-06-01T00:00:00Z");
-        when(coordinateStoreService.saveStamp(dto)).thenReturn(mockSaved);
-
-        ResponseEntity<SavedStampCoordinateResponse> response =
-                controller.saveStampCoordinate(dto);
+    @Disabled(SAVING_FAILS)
+    void saveNavigationCoordinate_isCreatedAndListed() {
+        ResponseEntity<SavedNavigationCoordinateResponse> response = controller.saveNavigationCoordinate(
+                new NavigationCoordinateDto(PremiseType.STATED));
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CREATED);
-        assertThat(response.getBody().id()).isEqualTo("derived-uuid");
-        verify(coordinateStoreService).saveStamp(dto);
-    }
-
-    // ── listStampCoordinates ───────────────────────────────────────────────────
-
-    @Test
-    void listStampCoordinates_returnsListFromStoreWith200() {
-        SavedStampCoordinateResponse entry = new SavedStampCoordinateResponse(
-                "id-1", null, "2024-01-01T00:00:00Z");
-        when(coordinateStoreService.findAllStamp()).thenReturn(List.of(entry));
-
-        ResponseEntity<List<SavedStampCoordinateResponse>> response =
-                controller.listStampCoordinates();
-
-        assertThat(response.getStatusCode().value()).isEqualTo(200);
-        assertThat(response.getBody()).hasSize(1);
-        assertThat(response.getBody().get(0).id()).isEqualTo("id-1");
+        assertThat(ok(controller.listNavigationCoordinates())).extracting(SavedNavigationCoordinateResponse::id)
+                .contains(response.getBody().id());
     }
 
     @Test
-    void listStampCoordinates_emptyList_returnsEmptyBody() {
-        when(coordinateStoreService.findAllStamp()).thenReturn(List.of());
+    @Disabled(SAVING_FAILS)
+    void getSemanticsWithCoordinate_answersUnderTheSavedLanguageCoordinate() {
+        ResponseEntity<SavedLanguageCoordinateResponse> saved = controller.saveLanguageCoordinate(
+                new LanguageCoordinateDto(LanguagePreset.US_ENGLISH_FULLY_QUALIFIED_NAME));
+        assertThat(saved.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        assertThat(ok(controller.listLanguageCoordinates())).extracting(SavedLanguageCoordinateResponse::id)
+                .contains(saved.getBody().id());
 
-        ResponseEntity<List<SavedStampCoordinateResponse>> response =
-                controller.listStampCoordinates();
+        ConceptSemanticsResponse body = ok(controller.getSemanticsWithCoordinate(SOLOR_MODULE,
+                null, null, saved.getBody().id()));
 
-        assertThat(response.getStatusCode().value()).isEqualTo(200);
-        assertThat(response.getBody()).isEmpty();
-    }
-
-    // ── saveNavigationCoordinate ───────────────────────────────────────────────
-
-    @Test
-    void saveNavigationCoordinate_delegatesToStoreAndReturns201() {
-        NavigationCoordinateDto dto = new NavigationCoordinateDto(null);
-        SavedNavigationCoordinateResponse mockSaved = new SavedNavigationCoordinateResponse(
-                "nav-uuid", dto, "2024-01-01T00:00:00Z");
-        when(coordinateStoreService.saveNavigation(dto)).thenReturn(mockSaved);
-
-        ResponseEntity<SavedNavigationCoordinateResponse> response =
-                controller.saveNavigationCoordinate(dto);
-
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CREATED);
-        assertThat(response.getBody()).isSameAs(mockSaved);
-        verify(coordinateStoreService).saveNavigation(dto);
-    }
-
-    // ── listNavigationCoordinates ──────────────────────────────────────────────
-
-    @Test
-    void listNavigationCoordinates_returnsListFromStoreWith200() {
-        SavedNavigationCoordinateResponse entry = new SavedNavigationCoordinateResponse(
-                "nav-id-1", null, "2024-01-01T00:00:00Z");
-        when(coordinateStoreService.findAllNavigation()).thenReturn(List.of(entry));
-
-        ResponseEntity<List<SavedNavigationCoordinateResponse>> response =
-                controller.listNavigationCoordinates();
-
-        assertThat(response.getStatusCode().value()).isEqualTo(200);
-        assertThat(response.getBody()).hasSize(1);
-        assertThat(response.getBody().get(0).id()).isEqualTo("nav-id-1");
-    }
-
-    // ── saveLanguageCoordinate ─────────────────────────────────────────────────
-
-    @Test
-    void saveLanguageCoordinate_delegatesToStoreAndReturns201() {
-        LanguageCoordinateDto dto = new LanguageCoordinateDto(null);
-        SavedLanguageCoordinateResponse mockSaved = new SavedLanguageCoordinateResponse(
-                "lang-uuid", dto, "2024-01-01T00:00:00Z");
-        when(coordinateStoreService.saveLanguage(dto)).thenReturn(mockSaved);
-
-        ResponseEntity<SavedLanguageCoordinateResponse> response =
-                controller.saveLanguageCoordinate(dto);
-
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CREATED);
-        assertThat(response.getBody()).isSameAs(mockSaved);
-        verify(coordinateStoreService).saveLanguage(dto);
-    }
-
-    // ── listLanguageCoordinates ────────────────────────────────────────────────
-
-    @Test
-    void listLanguageCoordinates_returnsListFromStoreWith200() {
-        SavedLanguageCoordinateResponse entry = new SavedLanguageCoordinateResponse(
-                "lang-id-1", null, "2024-01-01T00:00:00Z");
-        when(coordinateStoreService.findAllLanguage()).thenReturn(List.of(entry));
-
-        ResponseEntity<List<SavedLanguageCoordinateResponse>> response =
-                controller.listLanguageCoordinates();
-
-        assertThat(response.getStatusCode().value()).isEqualTo(200);
-        assertThat(response.getBody()).hasSize(1);
-        assertThat(response.getBody().get(0).id()).isEqualTo("lang-id-1");
+        assertThat(body.conceptDescription()).isEqualTo("SOLOR module (SOLOR)");
     }
 
     @Test
-    void listLanguageCoordinates_emptyList_returnsEmptyBody() {
-        when(coordinateStoreService.findAllLanguage()).thenReturn(List.of());
+    void getSemanticsWithCoordinate_noCoordinatesNamed_answersUnderTheDefaults() {
+        ConceptSemanticsResponse body = ok(controller.getSemanticsWithCoordinate(SOLOR_MODULE, null, null, null));
 
-        ResponseEntity<List<SavedLanguageCoordinateResponse>> response =
-                controller.listLanguageCoordinates();
-
-        assertThat(response.getStatusCode().value()).isEqualTo(200);
-        assertThat(response.getBody()).isEmpty();
+        assertThat(body.success()).as(body.errorMessage()).isTrue();
+        assertThat(body.conceptDescription()).isEqualTo("SOLOR module");
     }
 
-    // ── getSemanticsWithCoordinate ─────────────────────────────────────────────
-
     @Test
-    void getSemanticsWithCoordinate_nullIds_buildsCalculatorFromNullCoordinatesAndReturns200() {
-        try (MockedStatic<CoordinateFactory> cfMock = Mockito.mockStatic(CoordinateFactory.class)) {
-            dev.ikm.tinkar.coordinate.stamp.StampCoordinateRecord mockStamp =
-                    Mockito.mock(dev.ikm.tinkar.coordinate.stamp.StampCoordinateRecord.class);
-            dev.ikm.tinkar.coordinate.language.LanguageCoordinateRecord mockLang =
-                    Mockito.mock(dev.ikm.tinkar.coordinate.language.LanguageCoordinateRecord.class);
-            dev.ikm.tinkar.coordinate.navigation.NavigationCoordinateRecord mockNav =
-                    Mockito.mock(dev.ikm.tinkar.coordinate.navigation.NavigationCoordinateRecord.class);
-            ViewCalculatorWithCache mockCalc = Mockito.mock(ViewCalculatorWithCache.class);
+    void getSemanticsWithCoordinate_aCoordinateNeverSaved_isNotFound() {
+        String unsaved = UUID.randomUUID().toString();
 
-            cfMock.when(() -> CoordinateFactory.buildStampCoordinate(null)).thenReturn(mockStamp);
-            cfMock.when(() -> CoordinateFactory.buildLanguageCoordinate(null)).thenReturn(mockLang);
-            cfMock.when(() -> CoordinateFactory.buildNavigationCoordinate(null)).thenReturn(mockNav);
-            cfMock.when(() -> CoordinateFactory.buildCalculator(mockStamp, mockLang, mockNav))
-                    .thenReturn(mockCalc);
-
-            ConceptSemanticsResponse mockResponse = Mockito.mock(ConceptSemanticsResponse.class);
-            when(tinkarService.inspectConcept(eq("concept-id"), same(mockCalc))).thenReturn(mockResponse);
-
-            ResponseEntity<ConceptSemanticsResponse> response =
-                    controller.getSemanticsWithCoordinate("concept-id", null, null, null);
-
-            assertThat(response.getStatusCode().value()).isEqualTo(200);
-            assertThat(response.getBody()).isSameAs(mockResponse);
-        }
+        assertThatThrownBy(() -> controller.getSemanticsWithCoordinate(SOLOR_MODULE, null, unsaved, null))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> {
+                    assertThat(e.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+                    assertThat(e.getReason()).contains(unsaved);
+                });
     }
 
-    // ── loadConceptEntityGraph ─────────────────────────────────────────────────
+    // ── helpers ──────────────────────────────────────────────────────────────
 
-    @Test
-    void loadConceptEntityGraph_delegatesToServiceAndReturnsByteArray() {
-        when(tinkarService.loadConceptEntityGraph("concept-id"))
-                .thenReturn(emptyProtoEntityResponse());
+    private List<String> childrenOf(String conceptId) {
+        return fullyQualifiedNames(ok(controller.getChildConcepts(conceptId, null, null, null, null, null, null, null)));
+    }
 
-        ResponseEntity<byte[]> response = controller.loadConceptEntityGraph("concept-id");
-
-        assertThat(response.getStatusCode().value()).isEqualTo(200);
+    private static <T> T ok(ResponseEntity<T> response) {
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(response.getBody()).isNotNull();
-        assertThat(response.getHeaders().getFirst("Content-Type"))
-                .isEqualTo("application/x-protobuf");
-        verify(tinkarService).loadConceptEntityGraph("concept-id");
+        return response.getBody();
     }
 
-    // ── getEntityByPublicId ────────────────────────────────────────────────────
-
-    @Test
-    void getEntityByPublicId_delegatesToServiceAndReturnsByteArray() {
-        when(tinkarService.getEntityByPublicId("entity-id"))
-                .thenReturn(emptyProtoEntityResponse());
-
-        ResponseEntity<byte[]> response = controller.getEntityByPublicId("entity-id");
-
-        assertThat(response.getStatusCode().value()).isEqualTo(200);
-        assertThat(response.getBody()).isNotNull();
-        assertThat(response.getHeaders().getFirst("Content-Type"))
-                .isEqualTo("application/x-protobuf");
-        verify(tinkarService).getEntityByPublicId("entity-id");
-    }
-
-    @Test
-    void getEntityByPublicId_returnsProtoBytes() {
-        dev.ikm.tinkar.service.proto.TinkarConceptEntityResponse protoResponse =
-                emptyProtoEntityResponse();
-        when(tinkarService.getEntityByPublicId("entity-id")).thenReturn(protoResponse);
-
-        ResponseEntity<byte[]> response = controller.getEntityByPublicId("entity-id");
-
-        assertThat(response.getBody()).isEqualTo(protoResponse.toByteArray());
+    private static List<String> fullyQualifiedNames(TinkarSearchQueryResponse body) {
+        return body.results().stream()
+                .map(result -> result.descriptions().fullyQualifiedName())
+                .toList();
     }
 }

@@ -1,8 +1,9 @@
 package dev.ikm.tinkar.service.controller.graphrag;
 
 import dev.ikm.tinkar.schema.PublicId;
-import dev.ikm.tinkar.service.dto.ConceptSearchResponse;
-import dev.ikm.tinkar.service.dto.SearchSortOption;
+import dev.ikm.tinkar.service.RecordingStreamObserver;
+import dev.ikm.tinkar.service.StarterSetStore;
+import dev.ikm.tinkar.service.proto.SearchSortOption;
 import dev.ikm.tinkar.service.proto.TinkarConceptIdRequest;
 import dev.ikm.tinkar.service.proto.TinkarConceptSearchRequest;
 import dev.ikm.tinkar.service.proto.TinkarConceptSearchWithSortRequest;
@@ -11,379 +12,218 @@ import dev.ikm.tinkar.service.proto.TinkarRebuildIndexRequest;
 import dev.ikm.tinkar.service.proto.TinkarRebuildIndexResponse;
 import dev.ikm.tinkar.service.proto.TinkarSearchQueryRequest;
 import dev.ikm.tinkar.service.proto.TinkarSearchQueryResponse;
-import dev.ikm.tinkar.service.service.TinkarService;
-import io.grpc.stub.StreamObserver;
+import dev.ikm.tinkar.service.proto.TinkarSearchResult;
+import dev.ikm.tinkar.terms.KernelConcept;
+import network.ike.foundation.ike.bindings.IkeConcept;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.MethodOrderer;
+import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.InjectMocks;
-import org.mockito.Mock;
-import org.mockito.junit.jupiter.MockitoExtension;
+import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.api.TestMethodOrder;
 
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.*;
+import java.io.IOException;
+import java.util.List;
+import java.util.UUID;
+import java.util.function.BiConsumer;
 
-@ExtendWith(MockitoExtension.class)
+import static dev.ikm.tinkar.service.StarterSetStore.uuidOf;
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * What the Graph RAG gRPC endpoints send, over the service against the IKE starter set.
+ */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class GraphRAGGrpcControllerTest {
 
-    @Mock
-    private TinkarService tinkarService;
+    private static final String MODEL_CONCEPT = uuidOf(IkeConcept.MODEL_CONCEPT);
+    private static final String ROOT = uuidOf(KernelConcept.ROOT_VERTEX);
 
-    @InjectMocks
+    private StarterSetStore store;
     private GraphRAGGrpcController controller;
 
-    // Helper: minimal valid proto response
-    private static TinkarSearchQueryResponse validProto() {
-        return TinkarSearchQueryResponse.newBuilder()
-                .setSuccess(true)
-                .setCreatedAt(System.currentTimeMillis())
-                .build();
+    @BeforeAll
+    void startStore() throws IOException {
+        store = StarterSetStore.start(GraphRAGGrpcControllerTest.class);
+        controller = new GraphRAGGrpcController(store.service());
     }
 
-    // Helper: build a TinkarConceptIdRequest with a UUID
-    private static TinkarConceptIdRequest conceptIdRequest(String uuid) {
-        return TinkarConceptIdRequest.newBuilder()
-                .setPublicId(PublicId.newBuilder().addUuids(uuid).build())
-                .build();
+    @AfterAll
+    void stopStore() throws IOException {
+        store.close();
     }
 
-    // ── search ────────────────────────────────────────────────────────────────
+    // ── search ───────────────────────────────────────────────────────────────
 
     @Test
-    void search_callsServiceWithCorrectQuery() {
-        TinkarSearchQueryRequest request = TinkarSearchQueryRequest.newBuilder()
-                .setQuery("diabetes")
-                .build();
-        @SuppressWarnings("unchecked")
-        StreamObserver<TinkarSearchQueryResponse> observer = mock(StreamObserver.class);
-        when(tinkarService.search("diabetes")).thenReturn(validProto());
+    void search_sendsTheMatchesAndCompletes() {
+        TinkarSearchQueryResponse response = call(controller::search,
+                TinkarSearchQueryRequest.newBuilder().setQuery("English").build());
 
-        controller.search(request, observer);
-
-        verify(tinkarService).search("diabetes");
+        assertThat(response.getSuccess()).as(response.getErrorMessage()).isTrue();
+        assertThat(response.getQuery()).isEqualTo("English");
+        assertThat(response.getResultsList()).isNotEmpty();
     }
 
+    // ── conceptSearch ────────────────────────────────────────────────────────
+
     @Test
-    void search_callsOnNext() {
-        TinkarSearchQueryRequest request = TinkarSearchQueryRequest.newBuilder()
-                .setQuery("diabetes")
-                .build();
-        @SuppressWarnings("unchecked")
-        StreamObserver<TinkarSearchQueryResponse> observer = mock(StreamObserver.class);
-        TinkarSearchQueryResponse proto = validProto();
-        when(tinkarService.search("diabetes")).thenReturn(proto);
+    void conceptSearch_sendsAtMostTheConceptsAskedFor() {
+        TinkarSearchQueryResponse response = call(controller::conceptSearch,
+                TinkarConceptSearchRequest.newBuilder().setQuery("English").setMaxResults(2).build());
 
-        controller.search(request, observer);
-
-        verify(observer).onNext(proto);
+        assertThat(response.getSuccess()).as(response.getErrorMessage()).isTrue();
+        assertThat(response.getResultsList()).isNotEmpty().hasSizeLessThanOrEqualTo(2);
     }
 
     @Test
-    void search_callsOnCompleted() {
-        TinkarSearchQueryRequest request = TinkarSearchQueryRequest.newBuilder()
-                .setQuery("diabetes")
-                .build();
-        @SuppressWarnings("unchecked")
-        StreamObserver<TinkarSearchQueryResponse> observer = mock(StreamObserver.class);
-        when(tinkarService.search(any())).thenReturn(validProto());
+    void conceptSearch_noMaxResults_isUnlimited() {
+        TinkarSearchQueryResponse limited = call(controller::conceptSearch,
+                TinkarConceptSearchRequest.newBuilder().setQuery("English").setMaxResults(2).build());
+        TinkarSearchQueryResponse unlimited = call(controller::conceptSearch,
+                TinkarConceptSearchRequest.newBuilder().setQuery("English").setMaxResults(0).build());
 
-        controller.search(request, observer);
-
-        verify(observer).onCompleted();
+        assertThat(unlimited.getSuccess()).as(unlimited.getErrorMessage()).isTrue();
+        assertThat(unlimited.getResultsCount()).isGreaterThan(limited.getResultsCount());
     }
 
-    // ── conceptSearch ─────────────────────────────────────────────────────────
+    // ── conceptSearchWithSort ────────────────────────────────────────────────
 
     @Test
-    void conceptSearch_callsServiceWithQueryAndMaxResults() {
-        TinkarConceptSearchRequest request = TinkarConceptSearchRequest.newBuilder()
-                .setQuery("blood")
-                .setMaxResults(10)
-                .build();
-        @SuppressWarnings("unchecked")
-        StreamObserver<TinkarSearchQueryResponse> observer = mock(StreamObserver.class);
-        when(tinkarService.conceptSearch("blood", 10)).thenReturn(validProto());
+    void conceptSearchWithSort_topComponent_sendsGroupedResults() {
+        TinkarConceptSearchWithSortResponse response = call(controller::conceptSearchWithSort,
+                sortedSearch(SearchSortOption.TOP_COMPONENT));
 
-        controller.conceptSearch(request, observer);
-
-        verify(tinkarService).conceptSearch("blood", 10);
+        assertThat(response.getSuccess()).as(response.getErrorMessage()).isTrue();
+        assertThat(response.getSortBy()).isEqualTo(SearchSortOption.TOP_COMPONENT);
+        assertThat(response.getGroupedResultsList()).isNotEmpty();
+        assertThat(response.getResultsList()).isEmpty();
     }
 
     @Test
-    void conceptSearch_zeroMaxResults_passesNullToService() {
-        TinkarConceptSearchRequest request = TinkarConceptSearchRequest.newBuilder()
-                .setQuery("heart")
-                .setMaxResults(0)
-                .build();
-        @SuppressWarnings("unchecked")
-        StreamObserver<TinkarSearchQueryResponse> observer = mock(StreamObserver.class);
-        when(tinkarService.conceptSearch("heart", null)).thenReturn(validProto());
+    void conceptSearchWithSort_semantic_sendsEachMatch() {
+        TinkarConceptSearchWithSortResponse response = call(controller::conceptSearchWithSort,
+                sortedSearch(SearchSortOption.SEMANTIC));
 
-        controller.conceptSearch(request, observer);
+        assertThat(response.getSuccess()).as(response.getErrorMessage()).isTrue();
+        assertThat(response.getSortBy()).isEqualTo(SearchSortOption.SEMANTIC);
+        assertThat(response.getResultsList()).isNotEmpty();
+        assertThat(response.getGroupedResultsList()).isEmpty();
+    }
 
-        verify(tinkarService).conceptSearch("heart", null);
+    // ── concepts by id ───────────────────────────────────────────────────────
+
+    @Test
+    void getEntity_sendsTheConcept() {
+        TinkarSearchQueryResponse response = call(controller::getEntity, conceptId(MODEL_CONCEPT));
+
+        assertThat(response.getSuccess()).as(response.getErrorMessage()).isTrue();
+        assertThat(fullyQualifiedNames(response)).containsExactly("Model concept");
     }
 
     @Test
-    void conceptSearch_callsOnNextAndOnCompleted() {
-        TinkarConceptSearchRequest request = TinkarConceptSearchRequest.newBuilder()
-                .setQuery("lung")
-                .setMaxResults(5)
-                .build();
-        @SuppressWarnings("unchecked")
-        StreamObserver<TinkarSearchQueryResponse> observer = mock(StreamObserver.class);
-        TinkarSearchQueryResponse proto = validProto();
-        when(tinkarService.conceptSearch("lung", 5)).thenReturn(proto);
+    void getChildConcepts_sendsTheConceptsDirectlyUnderIt() {
+        TinkarSearchQueryResponse response = call(controller::getChildConcepts, conceptId(ROOT));
 
-        controller.conceptSearch(request, observer);
-
-        verify(observer).onNext(proto);
-        verify(observer).onCompleted();
-    }
-
-    // ── conceptSearchWithSort ─────────────────────────────────────────────────
-
-    @Test
-    void conceptSearchWithSort_callsServiceWithSortOption() {
-        TinkarConceptSearchWithSortRequest request = TinkarConceptSearchWithSortRequest.newBuilder()
-                .setQuery("fever")
-                .setMaxResults(20)
-                .setSortBy(dev.ikm.tinkar.service.proto.SearchSortOption.SEMANTIC)
-                .build();
-        @SuppressWarnings("unchecked")
-        StreamObserver<TinkarConceptSearchWithSortResponse> observer = mock(StreamObserver.class);
-        ConceptSearchResponse dto = mock(ConceptSearchResponse.class);
-        when(tinkarService.conceptSearchWithSort(eq("fever"), eq(20), any(SearchSortOption.class))).thenReturn(dto);
-
-        controller.conceptSearchWithSort(request, observer);
-
-        verify(tinkarService).conceptSearchWithSort(eq("fever"), eq(20), any(SearchSortOption.class));
+        assertThat(response.getSuccess()).as(response.getErrorMessage()).isTrue();
+        assertThat(fullyQualifiedNames(response)).contains("Model concept");
     }
 
     @Test
-    void conceptSearchWithSort_callsOnNextAndOnCompleted() {
-        TinkarConceptSearchWithSortRequest request = TinkarConceptSearchWithSortRequest.newBuilder()
-                .setQuery("pain")
-                .setMaxResults(0)
-                .setSortBy(dev.ikm.tinkar.service.proto.SearchSortOption.TOP_COMPONENT)
-                .build();
-        @SuppressWarnings("unchecked")
-        StreamObserver<TinkarConceptSearchWithSortResponse> observer = mock(StreamObserver.class);
-        ConceptSearchResponse dto = ConceptSearchResponse.empty("pain");
-        when(tinkarService.conceptSearchWithSort(eq("pain"), eq(null), any())).thenReturn(dto);
+    void getDescendantConcepts_sendsMoreThanTheChildren() {
+        TinkarSearchQueryResponse children = call(controller::getChildConcepts, conceptId(MODEL_CONCEPT));
+        TinkarSearchQueryResponse descendants = call(controller::getDescendantConcepts, conceptId(MODEL_CONCEPT));
 
-        controller.conceptSearchWithSort(request, observer);
-
-        verify(observer).onNext(any(TinkarConceptSearchWithSortResponse.class));
-        verify(observer).onCompleted();
-    }
-
-    // ── getEntity ─────────────────────────────────────────────────────────────
-
-    @Test
-    void getEntity_callsServiceWithExtractedConceptId() {
-        TinkarConceptIdRequest request = conceptIdRequest("concept-id-1");
-        @SuppressWarnings("unchecked")
-        StreamObserver<TinkarSearchQueryResponse> observer = mock(StreamObserver.class);
-        when(tinkarService.getEntity("concept-id-1")).thenReturn(validProto());
-
-        controller.getEntity(request, observer);
-
-        verify(tinkarService).getEntity("concept-id-1");
+        assertThat(descendants.getSuccess()).as(descendants.getErrorMessage()).isTrue();
+        assertThat(descendants.getResultsCount()).isGreaterThan(children.getResultsCount());
     }
 
     @Test
-    void getEntity_callsOnNextAndOnCompleted() {
-        TinkarConceptIdRequest request = conceptIdRequest("concept-id-1");
-        @SuppressWarnings("unchecked")
-        StreamObserver<TinkarSearchQueryResponse> observer = mock(StreamObserver.class);
-        TinkarSearchQueryResponse proto = validProto();
-        when(tinkarService.getEntity("concept-id-1")).thenReturn(proto);
+    void aConceptTheKnowledgeBaseDoesNotHold_isAnsweredWithAnError_andTheCallCompletes() {
+        String unknown = UUID.randomUUID().toString();
 
-        controller.getEntity(request, observer);
+        TinkarSearchQueryResponse response = call(controller::getChildConcepts, conceptId(unknown));
 
-        verify(observer).onNext(proto);
-        verify(observer).onCompleted();
-    }
-
-    // ── getChildConcepts ──────────────────────────────────────────────────────
-
-    @Test
-    void getChildConcepts_callsServiceWithExtractedConceptId() {
-        TinkarConceptIdRequest request = conceptIdRequest("parent-id");
-        @SuppressWarnings("unchecked")
-        StreamObserver<TinkarSearchQueryResponse> observer = mock(StreamObserver.class);
-        when(tinkarService.getChildConcepts("parent-id")).thenReturn(validProto());
-
-        controller.getChildConcepts(request, observer);
-
-        verify(tinkarService).getChildConcepts("parent-id");
+        assertThat(response.getSuccess()).isFalse();
+        assertThat(response.getErrorMessage()).contains(unknown);
     }
 
     @Test
-    void getChildConcepts_callsOnNextAndOnCompleted() {
-        TinkarConceptIdRequest request = conceptIdRequest("parent-id");
-        @SuppressWarnings("unchecked")
-        StreamObserver<TinkarSearchQueryResponse> observer = mock(StreamObserver.class);
-        TinkarSearchQueryResponse proto = validProto();
-        when(tinkarService.getChildConcepts("parent-id")).thenReturn(proto);
+    void noPublicId_isAnsweredWithAnError() {
+        TinkarSearchQueryResponse response = call(controller::getEntity, TinkarConceptIdRequest.getDefaultInstance());
 
-        controller.getChildConcepts(request, observer);
-
-        verify(observer).onNext(proto);
-        verify(observer).onCompleted();
+        assertThat(response.getSuccess()).isFalse();
     }
 
-    // ── getDescendantConcepts ─────────────────────────────────────────────────
+    // ── LIDR ─────────────────────────────────────────────────────────────────
+
+    // The starter set holds no LIDR records, so a concept has none.
 
     @Test
-    void getDescendantConcepts_callsServiceWithExtractedConceptId() {
-        TinkarConceptIdRequest request = conceptIdRequest("root-id");
-        @SuppressWarnings("unchecked")
-        StreamObserver<TinkarSearchQueryResponse> observer = mock(StreamObserver.class);
-        when(tinkarService.getDescendantConcepts("root-id")).thenReturn(validProto());
+    void getLIDRRecordConceptsFromTestKit_sendsNoneForAConceptThatIsNoTestKit() {
+        TinkarSearchQueryResponse response = call(controller::getLIDRRecordConceptsFromTestKit, conceptId(MODEL_CONCEPT));
 
-        controller.getDescendantConcepts(request, observer);
-
-        verify(tinkarService).getDescendantConcepts("root-id");
+        assertThat(response.getSuccess()).as(response.getErrorMessage()).isTrue();
+        assertThat(response.getResultsList()).isEmpty();
     }
 
     @Test
-    void getDescendantConcepts_callsOnNextAndOnCompleted() {
-        TinkarConceptIdRequest request = conceptIdRequest("root-id");
-        @SuppressWarnings("unchecked")
-        StreamObserver<TinkarSearchQueryResponse> observer = mock(StreamObserver.class);
-        TinkarSearchQueryResponse proto = validProto();
-        when(tinkarService.getDescendantConcepts("root-id")).thenReturn(proto);
+    void getAllowedResultConceptsFromResultConformance_sendsNoneForAConceptThatIsNoResultConformance() {
+        TinkarSearchQueryResponse response = call(controller::getAllowedResultConceptsFromResultConformance,
+                conceptId(MODEL_CONCEPT));
 
-        controller.getDescendantConcepts(request, observer);
-
-        verify(observer).onNext(proto);
-        verify(observer).onCompleted();
-    }
-
-    // ── getLIDRRecordConceptsFromTestKit ──────────────────────────────────────
-
-    @Test
-    void getLIDRRecordConceptsFromTestKit_callsServiceWithCorrectId() {
-        TinkarConceptIdRequest request = conceptIdRequest("testkit-id");
-        @SuppressWarnings("unchecked")
-        StreamObserver<TinkarSearchQueryResponse> observer = mock(StreamObserver.class);
-        when(tinkarService.getLIDRRecordConceptsFromTestKit("testkit-id")).thenReturn(validProto());
-
-        controller.getLIDRRecordConceptsFromTestKit(request, observer);
-
-        verify(tinkarService).getLIDRRecordConceptsFromTestKit("testkit-id");
+        assertThat(response.getSuccess()).as(response.getErrorMessage()).isTrue();
+        assertThat(response.getResultsList()).isEmpty();
     }
 
     @Test
-    void getLIDRRecordConceptsFromTestKit_callsOnNextAndOnCompleted() {
-        TinkarConceptIdRequest request = conceptIdRequest("testkit-id");
-        @SuppressWarnings("unchecked")
-        StreamObserver<TinkarSearchQueryResponse> observer = mock(StreamObserver.class);
-        TinkarSearchQueryResponse proto = validProto();
-        when(tinkarService.getLIDRRecordConceptsFromTestKit("testkit-id")).thenReturn(proto);
+    void getResultConformanceConceptsFromLIDRRecord_aConceptTheKnowledgeBaseDoesNotHold_isAnsweredWithAnError() {
+        String unknown = UUID.randomUUID().toString();
 
-        controller.getLIDRRecordConceptsFromTestKit(request, observer);
+        TinkarSearchQueryResponse response = call(controller::getResultConformanceConceptsFromLIDRRecord,
+                conceptId(unknown));
 
-        verify(observer).onNext(proto);
-        verify(observer).onCompleted();
+        assertThat(response.getSuccess()).isFalse();
+        assertThat(response.getErrorMessage()).contains(unknown);
     }
 
-    // ── getResultConformanceConceptsFromLIDRRecord ────────────────────────────
+    // ── rebuildSearchIndex ───────────────────────────────────────────────────
 
+    /** Last: the rebuild runs on after the call returns, and a search while it runs could miss. */
     @Test
-    void getResultConformanceConceptsFromLIDRRecord_callsServiceWithCorrectId() {
-        TinkarConceptIdRequest request = conceptIdRequest("lidr-id");
-        @SuppressWarnings("unchecked")
-        StreamObserver<TinkarSearchQueryResponse> observer = mock(StreamObserver.class);
-        when(tinkarService.getResultConformanceConceptsFromLIDRRecord("lidr-id")).thenReturn(validProto());
+    @Order(Integer.MAX_VALUE)
+    void rebuildSearchIndex_sendsThatTheRebuildStarted() {
+        TinkarRebuildIndexResponse response = call(controller::rebuildSearchIndex,
+                TinkarRebuildIndexRequest.getDefaultInstance());
 
-        controller.getResultConformanceConceptsFromLIDRRecord(request, observer);
-
-        verify(tinkarService).getResultConformanceConceptsFromLIDRRecord("lidr-id");
+        assertThat(response.getSuccess()).isTrue();
+        assertThat(response.getMessage()).containsIgnoringCase("started");
     }
 
-    @Test
-    void getResultConformanceConceptsFromLIDRRecord_callsOnNextAndOnCompleted() {
-        TinkarConceptIdRequest request = conceptIdRequest("lidr-id");
-        @SuppressWarnings("unchecked")
-        StreamObserver<TinkarSearchQueryResponse> observer = mock(StreamObserver.class);
-        TinkarSearchQueryResponse proto = validProto();
-        when(tinkarService.getResultConformanceConceptsFromLIDRRecord("lidr-id")).thenReturn(proto);
+    // ── helpers ──────────────────────────────────────────────────────────────
 
-        controller.getResultConformanceConceptsFromLIDRRecord(request, observer);
-
-        verify(observer).onNext(proto);
-        verify(observer).onCompleted();
+    /** Calls a unary endpoint, and answers the one message it sent before completing. */
+    private static <Q, R> R call(BiConsumer<Q, RecordingStreamObserver<R>> endpoint, Q request) {
+        RecordingStreamObserver<R> observer = new RecordingStreamObserver<>();
+        endpoint.accept(request, observer);
+        return observer.single();
     }
 
-    // ── getAllowedResultConceptsFromResultConformance ──────────────────────────
-
-    @Test
-    void getAllowedResultConceptsFromResultConformance_callsServiceWithCorrectId() {
-        TinkarConceptIdRequest request = conceptIdRequest("conformance-id");
-        @SuppressWarnings("unchecked")
-        StreamObserver<TinkarSearchQueryResponse> observer = mock(StreamObserver.class);
-        when(tinkarService.getAllowedResultConceptsFromResultConformance("conformance-id")).thenReturn(validProto());
-
-        controller.getAllowedResultConceptsFromResultConformance(request, observer);
-
-        verify(tinkarService).getAllowedResultConceptsFromResultConformance("conformance-id");
+    private static TinkarConceptIdRequest conceptId(String uuid) {
+        return TinkarConceptIdRequest.newBuilder().setPublicId(PublicId.newBuilder().addUuids(uuid)).build();
     }
 
-    @Test
-    void getAllowedResultConceptsFromResultConformance_callsOnNextAndOnCompleted() {
-        TinkarConceptIdRequest request = conceptIdRequest("conformance-id");
-        @SuppressWarnings("unchecked")
-        StreamObserver<TinkarSearchQueryResponse> observer = mock(StreamObserver.class);
-        TinkarSearchQueryResponse proto = validProto();
-        when(tinkarService.getAllowedResultConceptsFromResultConformance("conformance-id")).thenReturn(proto);
-
-        controller.getAllowedResultConceptsFromResultConformance(request, observer);
-
-        verify(observer).onNext(proto);
-        verify(observer).onCompleted();
+    private static TinkarConceptSearchWithSortRequest sortedSearch(SearchSortOption sortBy) {
+        return TinkarConceptSearchWithSortRequest.newBuilder()
+                .setQuery("English").setMaxResults(5).setSortBy(sortBy).build();
     }
 
-    // ── rebuildSearchIndex ────────────────────────────────────────────────────
-
-    @Test
-    void rebuildSearchIndex_callsService() {
-        TinkarRebuildIndexRequest request = TinkarRebuildIndexRequest.newBuilder().build();
-        @SuppressWarnings("unchecked")
-        StreamObserver<TinkarRebuildIndexResponse> observer = mock(StreamObserver.class);
-        when(tinkarService.rebuildSearchIndex()).thenReturn("Index rebuild started");
-
-        controller.rebuildSearchIndex(request, observer);
-
-        verify(tinkarService).rebuildSearchIndex();
-    }
-
-    @Test
-    void rebuildSearchIndex_callsOnNextAndOnCompleted() {
-        TinkarRebuildIndexRequest request = TinkarRebuildIndexRequest.newBuilder().build();
-        @SuppressWarnings("unchecked")
-        StreamObserver<TinkarRebuildIndexResponse> observer = mock(StreamObserver.class);
-        when(tinkarService.rebuildSearchIndex()).thenReturn("Index rebuild started");
-
-        controller.rebuildSearchIndex(request, observer);
-
-        verify(observer).onNext(any(TinkarRebuildIndexResponse.class));
-        verify(observer).onCompleted();
-    }
-
-    @Test
-    void rebuildSearchIndex_failedMessage_setsSuccessFalse() {
-        TinkarRebuildIndexRequest request = TinkarRebuildIndexRequest.newBuilder().build();
-        @SuppressWarnings("unchecked")
-        StreamObserver<TinkarRebuildIndexResponse> observer = mock(StreamObserver.class);
-        when(tinkarService.rebuildSearchIndex()).thenReturn("Failed to rebuild index");
-
-        controller.rebuildSearchIndex(request, observer);
-
-        // Verify onNext was called (response body not null) and onCompleted called
-        verify(observer).onNext(any(TinkarRebuildIndexResponse.class));
-        verify(observer).onCompleted();
+    private static List<String> fullyQualifiedNames(TinkarSearchQueryResponse response) {
+        return response.getResultsList().stream()
+                .map(TinkarSearchResult::getDescriptions)
+                .map(descriptions -> descriptions.getFullyQualifiedName())
+                .toList();
     }
 }

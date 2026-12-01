@@ -1,197 +1,200 @@
 package dev.ikm.tinkar.service.service;
 
-import java.util.OptionalLong;
-import dev.ikm.tinkar.common.id.PublicId;
-import dev.ikm.tinkar.coordinate.Calculators;
-import dev.ikm.tinkar.coordinate.stamp.StateSet;
+import dev.ikm.tinkar.common.service.PrimitiveData;
+import dev.ikm.tinkar.coordinate.Coordinates;
+import dev.ikm.tinkar.coordinate.navigation.NavigationCoordinateRecord;
 import dev.ikm.tinkar.coordinate.stamp.StampCoordinateRecord;
+import dev.ikm.tinkar.coordinate.stamp.StateSet;
 import dev.ikm.tinkar.coordinate.view.calculator.ViewCalculatorWithCache;
+import dev.ikm.tinkar.service.StarterSetStore;
 import dev.ikm.tinkar.service.dto.CoordinateOverride;
+import dev.ikm.tinkar.service.dto.LanguageCoordinateDto;
+import dev.ikm.tinkar.service.dto.LanguagePreset;
+import dev.ikm.tinkar.service.dto.NavigationCoordinateDto;
+import dev.ikm.tinkar.service.dto.PremiseType;
 import dev.ikm.tinkar.service.dto.StampCoordinateDto;
+import dev.ikm.tinkar.terms.KernelConcept;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
-import org.mockito.MockedStatic;
-import org.mockito.Mockito;
+import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 
-import java.util.OptionalInt;
+import java.io.IOException;
+import java.util.List;
+import java.util.UUID;
 
+import static dev.ikm.tinkar.service.StarterSetStore.uuidOf;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.any;
 
 /**
- * Unit tests for {@link CoordinateFactory}.
- *
- * <p>Navigation and language coordinate tests are omitted here because
- * {@code NavigationCoordinateRecord.makeInferred/Stated()} and all
- * {@code Coordinates.Language.*} methods call {@code KernelConcept.*.nid()},
- * which requires PrimitiveData to be running.  Those paths are exercised
- * by integration tests.
- *
- * <p>Stamp coordinate tests supply a non-null {@code positionPathId} so
- * {@code resolvePathNid} uses {@link KnownComponents} (mocked) instead
- * of {@code Coordinates.Stamp.DevelopmentLatest()} (infrastructure-bound).
- * The lookup itself is tested against a real store in
- * {@code UnknownComponentRequestTest}.
+ * The coordinates {@link CoordinateFactory} builds from a request, against the IKE starter set,
+ * so that the paths and modules a request names are looked up in a real store.
  */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class CoordinateFactoryTest {
 
-    /** A valid UUID string used as a dummy path concept ID in stamp tests. */
-    private static final String DUMMY_PATH_UUID = "550e8400-e29b-41d4-a716-446655440000";
+    private static final String DEVELOPMENT_PATH = uuidOf(KernelConcept.DEVELOPMENT_PATH);
+    private static final String MASTER_PATH = uuidOf(KernelConcept.MASTER_PATH);
 
-    // ── buildCalculator(CoordinateOverride) ──────────────────────────────────
+    private StarterSetStore store;
 
-    @Test
-    void buildCalculator_nullOverride_returnsDefaultCalculator() {
-        try (MockedStatic<Calculators.View> calcMock = Mockito.mockStatic(Calculators.View.class)) {
-            ViewCalculatorWithCache mockCalc = Mockito.mock(ViewCalculatorWithCache.class);
-            calcMock.when(() -> Calculators.View.Default()).thenReturn(mockCalc);
-
-            ViewCalculatorWithCache result = CoordinateFactory.buildCalculator((CoordinateOverride) null);
-
-            assertThat(result).isSameAs(mockCalc);
-        }
+    @BeforeAll
+    void startStore() throws IOException {
+        store = StarterSetStore.start(CoordinateFactoryTest.class);
     }
 
-    // ── buildStampCoordinate – resolveAllowedStates branches ─────────────────
-    // Providing a non-null positionPathId so resolvePathNid uses KnownComponents
-    // rather than Coordinates.Stamp.DevelopmentLatest(), which needs PrimitiveData.
-
-    @Test
-    void buildStampCoordinate_activeAllowedStates_returnsActiveStateSet() {
-        try (MockedStatic<KnownComponents> knownMock = Mockito.mockStatic(KnownComponents.class)) {
-            mockKnownComponentNid(knownMock, 42);
-
-            StampCoordinateRecord result = CoordinateFactory.buildStampCoordinate(
-                    new StampCoordinateDto("ACTIVE", 1000L, DUMMY_PATH_UUID, null, null, null));
-
-            assertThat(result).isNotNull();
-            assertThat(result.allowedStates()).isEqualTo(StateSet.ACTIVE);
-        }
+    @AfterAll
+    void stopStore() throws IOException {
+        store.close();
     }
 
+    // ── buildStampCoordinate ─────────────────────────────────────────────────
+
     @Test
-    void buildStampCoordinate_inactiveAllowedStates_returnsInactiveStateSet() {
-        try (MockedStatic<KnownComponents> knownMock = Mockito.mockStatic(KnownComponents.class)) {
-            mockKnownComponentNid(knownMock, 42);
+    void buildStampCoordinate_noRequest_isTheLatestActiveOnDevelopment() {
+        assertThat(CoordinateFactory.buildStampCoordinate(null))
+                .isEqualTo(Coordinates.Stamp.DevelopmentLatestActiveOnly());
+    }
 
-            StampCoordinateRecord result = CoordinateFactory.buildStampCoordinate(
-                    new StampCoordinateDto("INACTIVE", 1000L, DUMMY_PATH_UUID, null, null, null));
+    @ParameterizedTest(name = "{0} → {1}")
+    @CsvSource(nullValues = "null", value = {
+            "ACTIVE, ACTIVE",
+            "active, ACTIVE",
+            "INACTIVE, INACTIVE",
+            "ACTIVE_AND_INACTIVE, ACTIVE_AND_INACTIVE",
+            "BOGUS_STATE, ACTIVE_AND_INACTIVE",
+            "'', ACTIVE_AND_INACTIVE",
+            "null, ACTIVE_AND_INACTIVE"})
+    void buildStampCoordinate_allowedStates(String requested, String expected) {
+        StampCoordinateRecord stamp = CoordinateFactory.buildStampCoordinate(
+                new StampCoordinateDto(requested, null, null, null, null, null));
 
-            assertThat(result).isNotNull();
-            assertThat(result.allowedStates()).isEqualTo(StateSet.INACTIVE);
-        }
+        assertThat(stamp.allowedStates()).isEqualTo(switch (expected) {
+            case "ACTIVE" -> StateSet.ACTIVE;
+            case "INACTIVE" -> StateSet.INACTIVE;
+            default -> StateSet.ACTIVE_AND_INACTIVE;
+        });
     }
 
     @Test
-    void buildStampCoordinate_activeAndInactiveAllowedStates_returnsFullStateSet() {
-        try (MockedStatic<KnownComponents> knownMock = Mockito.mockStatic(KnownComponents.class)) {
-            mockKnownComponentNid(knownMock, 42);
-
-            StampCoordinateRecord result = CoordinateFactory.buildStampCoordinate(
-                    new StampCoordinateDto("ACTIVE_AND_INACTIVE", 1000L, DUMMY_PATH_UUID, null, null, null));
-
-            assertThat(result).isNotNull();
-            assertThat(result.allowedStates()).isEqualTo(StateSet.ACTIVE_AND_INACTIVE);
-        }
+    void buildStampCoordinate_positionTime_isTheTimeAsked_orTheLatest() {
+        assertThat(stampAt(99_999L, null).stampPosition().time()).isEqualTo(99_999L);
+        assertThat(stampAt(null, null).stampPosition().time()).isEqualTo(Long.MAX_VALUE);
     }
 
     @Test
-    void buildStampCoordinate_unknownAllowedStates_defaultsToActiveAndInactive() {
-        try (MockedStatic<KnownComponents> knownMock = Mockito.mockStatic(KnownComponents.class)) {
-            mockKnownComponentNid(knownMock, 42);
-
-            StampCoordinateRecord result = CoordinateFactory.buildStampCoordinate(
-                    new StampCoordinateDto("BOGUS_STATE", 1000L, DUMMY_PATH_UUID, null, null, null));
-
-            assertThat(result).isNotNull();
-            assertThat(result.allowedStates()).isEqualTo(StateSet.ACTIVE_AND_INACTIVE);
-        }
+    void buildStampCoordinate_aPathTheKnowledgeBaseHolds_isThatPath() {
+        assertThat(stampAt(null, MASTER_PATH).stampPosition().getPathForPositionNid())
+                .isEqualTo(KernelConcept.MASTER_PATH.nid());
     }
 
     @Test
-    void buildStampCoordinate_blankAllowedStates_defaultsToActiveAndInactive() {
-        try (MockedStatic<KnownComponents> knownMock = Mockito.mockStatic(KnownComponents.class)) {
-            mockKnownComponentNid(knownMock, 42);
-
-            StampCoordinateRecord result = CoordinateFactory.buildStampCoordinate(
-                    new StampCoordinateDto("", 1000L, DUMMY_PATH_UUID, null, null, null));
-
-            assertThat(result).isNotNull();
-            assertThat(result.allowedStates()).isEqualTo(StateSet.ACTIVE_AND_INACTIVE);
-        }
+    void buildStampCoordinate_noPath_isTheDevelopmentPath() {
+        assertThat(stampAt(null, null).stampPosition().getPathForPositionNid())
+                .isEqualTo(KernelConcept.DEVELOPMENT_PATH.nid());
+        assertThat(stampAt(null, " ").stampPosition().getPathForPositionNid())
+                .isEqualTo(KernelConcept.DEVELOPMENT_PATH.nid());
     }
 
     @Test
-    void buildStampCoordinate_nullAllowedStates_defaultsToActiveAndInactive() {
-        try (MockedStatic<KnownComponents> knownMock = Mockito.mockStatic(KnownComponents.class)) {
-            mockKnownComponentNid(knownMock, 42);
+    void buildStampCoordinate_aPathTheKnowledgeBaseDoesNotHold_isTheDevelopmentPath_andIsAssignedNoNid() {
+        UUID unknown = UUID.randomUUID();
 
-            StampCoordinateRecord result = CoordinateFactory.buildStampCoordinate(
-                    new StampCoordinateDto(null, 1000L, DUMMY_PATH_UUID, null, null, null));
+        StampCoordinateRecord stamp = stampAt(null, unknown.toString());
 
-            assertThat(result).isNotNull();
-            assertThat(result.allowedStates()).isEqualTo(StateSet.ACTIVE_AND_INACTIVE);
-        }
+        assertThat(stamp.stampPosition().getPathForPositionNid()).isEqualTo(KernelConcept.DEVELOPMENT_PATH.nid());
+        assertThat(PrimitiveData.get().hasUuid(unknown)).isFalse();
     }
 
     @Test
-    void buildStampCoordinate_activeVsInactive_produceDifferentStateSets() {
-        try (MockedStatic<KnownComponents> knownMock = Mockito.mockStatic(KnownComponents.class)) {
-            mockKnownComponentNid(knownMock, 42);
-
-            StampCoordinateRecord active = CoordinateFactory.buildStampCoordinate(
-                    new StampCoordinateDto("ACTIVE", 1000L, DUMMY_PATH_UUID, null, null, null));
-            StampCoordinateRecord inactive = CoordinateFactory.buildStampCoordinate(
-                    new StampCoordinateDto("INACTIVE", 1000L, DUMMY_PATH_UUID, null, null, null));
-
-            assertThat(active.allowedStates()).isNotEqualTo(inactive.allowedStates());
-        }
+    void buildStampCoordinate_textThatIsNotAUuidForAPath_isTheDevelopmentPath() {
+        assertThat(stampAt(null, "not-a-uuid").stampPosition().getPathForPositionNid())
+                .isEqualTo(KernelConcept.DEVELOPMENT_PATH.nid());
     }
 
     @Test
-    void buildStampCoordinate_nullPositionTime_usesMaxValue() {
-        try (MockedStatic<KnownComponents> knownMock = Mockito.mockStatic(KnownComponents.class)) {
-            mockKnownComponentNid(knownMock, 42);
+    void buildStampCoordinate_modules_keepThoseTheKnowledgeBaseHolds_inOrder() {
+        UUID unknown = UUID.randomUUID();
+        List<String> modules = List.of(uuidOf(KernelConcept.SOLOR_MODULE), unknown.toString(), "not-a-uuid",
+                uuidOf(KernelConcept.PRIMORDIAL_MODULE));
 
-            StampCoordinateRecord result = CoordinateFactory.buildStampCoordinate(
-                    new StampCoordinateDto("ACTIVE", null, DUMMY_PATH_UUID, null, null, null));
+        StampCoordinateRecord stamp = CoordinateFactory.buildStampCoordinate(
+                new StampCoordinateDto(null, null, DEVELOPMENT_PATH, modules, modules, modules));
 
-            assertThat(result).isNotNull();
-            assertThat(result.stampPosition().time()).isEqualTo(Long.MAX_VALUE);
-        }
+        long[] known = {KernelConcept.SOLOR_MODULE.nid(), KernelConcept.PRIMORDIAL_MODULE.nid()};
+        assertThat(stamp.moduleNids().toArray()).containsExactlyInAnyOrder(known);
+        assertThat(stamp.excludedModuleNids().toArray()).containsExactlyInAnyOrder(known);
+        assertThat(stamp.modulePriorityNidList().toArray()).containsExactly(known);
+        assertThat(PrimitiveData.get().hasUuid(unknown)).as("the unknown module is assigned no nid").isFalse();
     }
 
     @Test
-    void buildStampCoordinate_providedPositionTime_usesGivenTime() {
-        try (MockedStatic<KnownComponents> knownMock = Mockito.mockStatic(KnownComponents.class)) {
-            mockKnownComponentNid(knownMock, 42);
+    void buildStampCoordinate_noModules_filtersNone() {
+        StampCoordinateRecord stamp = CoordinateFactory.buildStampCoordinate(
+                new StampCoordinateDto(null, null, DEVELOPMENT_PATH, List.of(), null, List.of()));
 
-            StampCoordinateRecord result = CoordinateFactory.buildStampCoordinate(
-                    new StampCoordinateDto("ACTIVE", 99999L, DUMMY_PATH_UUID, null, null, null));
+        assertThat(stamp.moduleNids().size()).isZero();
+        assertThat(stamp.excludedModuleNids().size()).isZero();
+        assertThat(stamp.modulePriorityNidList().size()).isZero();
+    }
 
-            assertThat(result).isNotNull();
-            assertThat(result.stampPosition().time()).isEqualTo(99999L);
-        }
+    // ── buildNavigationCoordinate ────────────────────────────────────────────
+
+    @Test
+    void buildNavigationCoordinate_isTheStatedOrInferredTaxonomy_inferredUnlessAsked() {
+        assertThat(CoordinateFactory.buildNavigationCoordinate(new NavigationCoordinateDto(PremiseType.STATED)))
+                .isEqualTo(NavigationCoordinateRecord.makeStated());
+        assertThat(CoordinateFactory.buildNavigationCoordinate(new NavigationCoordinateDto(PremiseType.INFERRED)))
+                .isEqualTo(NavigationCoordinateRecord.makeInferred());
+        assertThat(CoordinateFactory.buildNavigationCoordinate(new NavigationCoordinateDto(null)))
+                .isEqualTo(NavigationCoordinateRecord.makeInferred());
+        assertThat(CoordinateFactory.buildNavigationCoordinate(null))
+                .isEqualTo(NavigationCoordinateRecord.makeInferred());
+    }
+
+    // ── buildLanguageCoordinate ──────────────────────────────────────────────
+
+    @ParameterizedTest
+    @EnumSource(LanguagePreset.class)
+    void buildLanguageCoordinate_everyPresetBuilds(LanguagePreset preset) {
+        assertThat(CoordinateFactory.buildLanguageCoordinate(new LanguageCoordinateDto(preset))).isNotNull();
     }
 
     @Test
-    void buildStampCoordinate_emptyModuleIds_producesEmptyModuleNids() {
-        try (MockedStatic<KnownComponents> knownMock = Mockito.mockStatic(KnownComponents.class)) {
-            mockKnownComponentNid(knownMock, 42);
-
-            StampCoordinateRecord result = CoordinateFactory.buildStampCoordinate(
-                    new StampCoordinateDto("ACTIVE", 1000L, DUMMY_PATH_UUID,
-                            java.util.List.of(), java.util.List.of(), java.util.List.of()));
-
-            assertThat(result).isNotNull();
-            assertThat(result.moduleNids().size()).isZero();
-            assertThat(result.excludedModuleNids().size()).isZero();
-            assertThat(result.modulePriorityNidList().size()).isZero();
-        }
+    void buildLanguageCoordinate_noRequest_isUsEnglishRegularName() {
+        assertThat(CoordinateFactory.buildLanguageCoordinate(null))
+                .isEqualTo(Coordinates.Language.UsEnglishRegularName());
+        assertThat(CoordinateFactory.buildLanguageCoordinate(new LanguageCoordinateDto(null)))
+                .isEqualTo(Coordinates.Language.UsEnglishRegularName());
     }
 
-    // ── helper ───────────────────────────────────────────────────────────────
+    // ── buildCalculator ──────────────────────────────────────────────────────
 
-    private static void mockKnownComponentNid(MockedStatic<KnownComponents> knownMock, long nid) {
-        knownMock.when(() -> KnownComponents.nid(any(PublicId.class))).thenReturn(OptionalLong.of(nid));
+    @Test
+    void buildCalculator_noOverride_isTheDefaultCalculator() {
+        assertThat(CoordinateFactory.buildCalculator((CoordinateOverride) null))
+                .isSameAs(CoordinateFactory.defaultCalculator());
+    }
+
+    @Test
+    void buildCalculator_aLanguagePreset_namesConceptsAsItAsks() {
+        ViewCalculatorWithCache regular = CoordinateFactory.buildCalculator(
+                override(LanguagePreset.US_ENGLISH_REGULAR_NAME));
+        ViewCalculatorWithCache fullyQualified = CoordinateFactory.buildCalculator(
+                override(LanguagePreset.US_ENGLISH_FULLY_QUALIFIED_NAME));
+
+        assertThat(regular.getDescriptionTextOrNid(KernelConcept.SOLOR_MODULE)).isEqualTo("SOLOR module");
+        assertThat(fullyQualified.getDescriptionTextOrNid(KernelConcept.SOLOR_MODULE)).isEqualTo("SOLOR module (SOLOR)");
+    }
+
+    private static StampCoordinateRecord stampAt(Long positionTime, String pathId) {
+        return CoordinateFactory.buildStampCoordinate(new StampCoordinateDto(null, positionTime, pathId, null, null, null));
+    }
+
+    private static CoordinateOverride override(LanguagePreset preset) {
+        return new CoordinateOverride(null, null, null, null, null, null, null, preset);
     }
 }

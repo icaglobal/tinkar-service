@@ -1,323 +1,151 @@
 package dev.ikm.tinkar.service.service.impl;
 
-import dev.ikm.tinkar.common.id.LongIdList;
-import dev.ikm.tinkar.common.id.LongIdSet;
 import dev.ikm.tinkar.common.id.PublicId;
 import dev.ikm.tinkar.common.service.PrimitiveData;
-import dev.ikm.tinkar.coordinate.Calculators;
-import dev.ikm.tinkar.coordinate.navigation.calculator.NavigationCalculator;
-import dev.ikm.tinkar.coordinate.view.calculator.ViewCalculatorWithCache;
-import dev.ikm.tinkar.provider.search.Searcher;
-import dev.ikm.tinkar.service.service.KnownComponents;
-import org.eclipse.collections.api.list.ImmutableList;
-import org.eclipse.collections.impl.factory.Lists;
+import dev.ikm.tinkar.service.StarterSetStore;
+import dev.ikm.tinkar.service.service.UnknownComponentException;
+import dev.ikm.tinkar.terms.KernelConcept;
+import network.ike.foundation.ike.bindings.IkeConcept;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.MethodOrderer;
+import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
-import org.mockito.MockedStatic;
-import org.mockito.Mockito;
+import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.api.TestMethodOrder;
 
+import java.io.IOException;
 import java.util.List;
 import java.util.UUID;
-import java.util.function.LongConsumer;
 
+import static dev.ikm.tinkar.service.StarterSetStore.uuidOf;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
 
+/**
+ * What {@link TinkarPrimitiveImpl} answers, run with no part of it replaced against the IKE
+ * starter set. {@link TinkarPrimitiveImpl#ancestorOf} is tested in
+ * {@code TinkarPrimitiveNavigationTest}.
+ */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class TinkarPrimitiveImplTest {
 
-    // ── constructor ──────────────────────────────────────────────────────────
+    private static final PublicId MODEL_CONCEPT = IkeConcept.MODEL_CONCEPT.publicId();
+    private static final PublicId ROOT = KernelConcept.ROOT_VERTEX.publicId();
 
-    @Test
-    void constructor_whenAlreadyRunning_skipsInitialization() {
-        try (MockedStatic<PrimitiveData> pdMock = Mockito.mockStatic(PrimitiveData.class)) {
-            pdMock.when(PrimitiveData::running).thenReturn(true);
+    private StarterSetStore store;
+    private TinkarPrimitiveImpl primitive;
 
-            TinkarPrimitiveImpl impl = new TinkarPrimitiveImpl(".", ".", "test-controller");
+    @BeforeAll
+    void startStore() throws IOException {
+        store = StarterSetStore.start(TinkarPrimitiveImplTest.class);
+        primitive = store.primitive();
+    }
 
-            assertThat(impl).isNotNull();
-        }
+    @AfterAll
+    void stopStore() throws IOException {
+        store.close();
     }
 
     // ── getPublicId ──────────────────────────────────────────────────────────
 
-    // The lookup that decides whether the knowledge base holds the component is mocked here.
-    // It is tested against a real store in UnknownComponentRequestTest.
-
     @Test
-    void getPublicId_validUuid_returnsPublicIdWithUuid() {
-        try (MockedStatic<PrimitiveData> pdMock = Mockito.mockStatic(PrimitiveData.class);
-             MockedStatic<KnownComponents> knownMock = Mockito.mockStatic(KnownComponents.class)) {
-            TinkarPrimitiveImpl impl = createImpl(pdMock);
-            String uuidStr = "550e8400-e29b-41d4-a716-446655440000";
-            knownMock.when(() -> KnownComponents.nidOrRefuse(any(PublicId.class))).thenReturn(42L);
+    void getPublicId_aConceptTheKnowledgeBaseHolds_isItsPublicId() {
+        PublicId publicId = primitive.getPublicId(uuidOf(MODEL_CONCEPT));
 
-            PublicId result = impl.getPublicId(uuidStr);
-            ImmutableList<UUID> uuids = result.asUuidList();
-
-            assertThat(uuids).containsExactly(UUID.fromString(uuidStr));
-            knownMock.verify(() -> KnownComponents.nidOrRefuse(result));
-        }
+        assertThat(publicId.asUuidList()).containsExactlyElementsOf(MODEL_CONCEPT.asUuidList());
     }
 
     @Test
-    void getPublicId_invalidUuid_isRefusedAtOnce() {
-        try (MockedStatic<PrimitiveData> pdMock = Mockito.mockStatic(PrimitiveData.class);
-             MockedStatic<KnownComponents> knownMock = Mockito.mockStatic(KnownComponents.class)) {
-            TinkarPrimitiveImpl impl = createImpl(pdMock);
-
-            assertThatThrownBy(() -> impl.getPublicId("not-valid-uuid"))
-                    .isInstanceOf(IllegalArgumentException.class);
-            knownMock.verifyNoInteractions();
-        }
-    }
-
-    // ── close ────────────────────────────────────────────────────────────────
-
-    @Test
-    void close_whenRunning_stopsPrimitiveData() {
-        try (MockedStatic<PrimitiveData> pdMock = Mockito.mockStatic(PrimitiveData.class)) {
-            pdMock.when(PrimitiveData::running).thenReturn(true);
-            TinkarPrimitiveImpl impl = new TinkarPrimitiveImpl(".", ".", "test-controller");
-
-            impl.close();
-
-            pdMock.verify(PrimitiveData::stop);
-        }
+    void getPublicId_textThatIsNotAUuid_isRefused() {
+        assertThatThrownBy(() -> primitive.getPublicId("not-valid-uuid"))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
-    void close_whenNotRunning_doesNotStopPrimitiveData() {
-        try (MockedStatic<PrimitiveData> pdMock = Mockito.mockStatic(PrimitiveData.class)) {
-            // running=true for the constructor, then false for close()
-            pdMock.when(PrimitiveData::running).thenReturn(true).thenReturn(false);
-            TinkarPrimitiveImpl impl = new TinkarPrimitiveImpl(".", ".", "test-controller");
+    void getPublicId_aUuidTheKnowledgeBaseDoesNotHold_isRefused() {
+        String unknown = UUID.randomUUID().toString();
 
-            impl.close();
-
-            pdMock.verify(PrimitiveData::stop, never());
-        }
+        assertThatThrownBy(() -> primitive.getPublicId(unknown))
+                .isInstanceOf(UnknownComponentException.class)
+                .hasMessageContaining(unknown);
     }
 
     // ── search ───────────────────────────────────────────────────────────────
 
     @Test
-    void search_emptyResults_returnsEmptyList() throws Exception {
-        try (MockedStatic<PrimitiveData> pdMock = Mockito.mockStatic(PrimitiveData.class);
-             MockedStatic<Calculators.View> calcMock = Mockito.mockStatic(Calculators.View.class)) {
+    void search_findsTheConceptsWhoseDescriptionsHoldTheWord() throws Exception {
+        List<PublicId> found = primitive.search("English", 10);
 
-            TinkarPrimitiveImpl impl = createImpl(pdMock);
-
-            ViewCalculatorWithCache mockCalc = Mockito.mock(ViewCalculatorWithCache.class);
-            calcMock.when(Calculators.View::Default).thenReturn(mockCalc);
-            when(mockCalc.search(any(), anyInt())).thenReturn(Lists.immutable.empty());
-
-            List<PublicId> result = impl.search("test", 10);
-
-            assertThat(result).isEmpty();
-        }
+        assertThat(found).isNotEmpty().hasSizeLessThanOrEqualTo(10);
+        assertThat(primitive.descriptionsOf(found))
+                .anySatisfy(description -> assertThat(description).containsIgnoringCase("English"));
     }
 
     @Test
-    void search_exception_rethrowsException() throws Exception {
-        try (MockedStatic<PrimitiveData> pdMock = Mockito.mockStatic(PrimitiveData.class);
-             MockedStatic<Calculators.View> calcMock = Mockito.mockStatic(Calculators.View.class)) {
-
-            TinkarPrimitiveImpl impl = createImpl(pdMock);
-
-            ViewCalculatorWithCache mockCalc = Mockito.mock(ViewCalculatorWithCache.class);
-            calcMock.when(Calculators.View::Default).thenReturn(mockCalc);
-            when(mockCalc.search(any(), anyInt())).thenThrow(new RuntimeException("search failed"));
-
-            assertThatThrownBy(() -> impl.search("test", 10))
-                    .isInstanceOf(RuntimeException.class)
-                    .hasMessage("search failed");
-        }
+    void search_aWordNoDescriptionHolds_findsNothing() throws Exception {
+        assertThat(primitive.search("zzqxj", 10)).isEmpty();
     }
 
-    // ── getLidrRecordSemanticsFromTestKit ────────────────────────────────────
+    // ── navigation ───────────────────────────────────────────────────────────
 
     @Test
-    void getLidrRecordSemanticsFromTestKit_delegatesToSearcher() {
-        try (MockedStatic<PrimitiveData> pdMock = Mockito.mockStatic(PrimitiveData.class);
-             MockedStatic<Searcher> searcherMock = Mockito.mockStatic(Searcher.class)) {
-
-            TinkarPrimitiveImpl impl = createImpl(pdMock);
-            PublicId pid = publicId("aaaaaaaa-0000-0000-0000-000000000001");
-            searcherMock.when(() -> Searcher.getLidrRecordSemanticsFromTestKit(any()))
-                    .thenReturn(List.of(publicId("aaaaaaaa-0000-0000-0000-000000000001")));
-
-            List<PublicId> result = impl.getLidrRecordSemanticsFromTestKit(pid);
-
-            assertThat(result).hasSize(1);
-        }
+    void childrenOf_answersTheConceptsDirectlyUnderIt() {
+        assertThat(uuids(primitive.childrenOf(ROOT))).contains(uuidOf(MODEL_CONCEPT));
     }
 
-    // ── getResultConformancesFromLidrRecord ──────────────────────────────────
-
     @Test
-    void getResultConformancesFromLidrRecord_delegatesToSearcher() {
-        try (MockedStatic<PrimitiveData> pdMock = Mockito.mockStatic(PrimitiveData.class);
-             MockedStatic<Searcher> searcherMock = Mockito.mockStatic(Searcher.class)) {
-
-            TinkarPrimitiveImpl impl = createImpl(pdMock);
-            PublicId pid = publicId("bbbbbbbb-0000-0000-0000-000000000001");
-            searcherMock.when(() -> Searcher.getResultConformancesFromLidrRecord(any()))
-                    .thenReturn(List.of(publicId("bbbbbbbb-0000-0000-0000-000000000002")));
-
-            List<PublicId> result = impl.getResultConformancesFromLidrRecord(pid);
-
-            assertThat(result).hasSize(1);
-        }
+    void parentsOf_answersTheConceptsDirectlyAboveIt() {
+        assertThat(uuids(primitive.parentsOf(MODEL_CONCEPT))).containsExactly(uuidOf(ROOT));
     }
 
-    // ── getAllowedResultsFromResultConformance ───────────────────────────────
-
     @Test
-    void getAllowedResultsFromResultConformance_delegatesToSearcher() {
-        try (MockedStatic<PrimitiveData> pdMock = Mockito.mockStatic(PrimitiveData.class);
-             MockedStatic<Searcher> searcherMock = Mockito.mockStatic(Searcher.class)) {
+    void descendantsOf_answersTheChildrenAndEveryConceptBelowThem() {
+        List<String> children = uuids(primitive.childrenOf(MODEL_CONCEPT));
+        List<String> descendants = uuids(primitive.descendantsOf(MODEL_CONCEPT));
 
-            TinkarPrimitiveImpl impl = createImpl(pdMock);
-            PublicId pid = publicId("cccccccc-0000-0000-0000-000000000001");
-            searcherMock.when(() -> Searcher.getAllowedResultsFromResultConformance(any()))
-                    .thenReturn(List.of(publicId("cccccccc-0000-0000-0000-000000000002")));
-
-            List<PublicId> result = impl.getAllowedResultsFromResultConformance(pid);
-
-            assertThat(result).hasSize(1);
-        }
+        assertThat(descendants).containsAll(children).hasSizeGreaterThan(children.size());
+        assertThat(descendants).doesNotContain(uuidOf(MODEL_CONCEPT), uuidOf(ROOT));
     }
 
     // ── descriptionsOf ───────────────────────────────────────────────────────
 
     @Test
-    void descriptionsOf_delegatesToSearcher() {
-        try (MockedStatic<PrimitiveData> pdMock = Mockito.mockStatic(PrimitiveData.class);
-             MockedStatic<Searcher> searcherMock = Mockito.mockStatic(Searcher.class)) {
-
-            TinkarPrimitiveImpl impl = createImpl(pdMock);
-            searcherMock.when(() -> Searcher.descriptionsOf(any()))
-                    .thenReturn(List.of("test description"));
-
-            List<String> result = impl.descriptionsOf(List.of(publicId("aaaaaaaa-0000-0000-0000-000000000001")));
-
-            assertThat(result).containsExactly("test description");
-        }
+    void descriptionsOf_answersEachConceptsName() {
+        assertThat(primitive.descriptionsOf(List.of(MODEL_CONCEPT))).contains("Model concept");
     }
 
-    // ── descendantsOf ────────────────────────────────────────────────────────
+    // ── LIDR ─────────────────────────────────────────────────────────────────
+
+    // The starter set holds no LIDR records, so a concept has none.
 
     @Test
-    void descendantsOf_emptyResult_returnsEmptyList() {
-        try (MockedStatic<PrimitiveData> pdMock = Mockito.mockStatic(PrimitiveData.class);
-             MockedStatic<Calculators.View> calcMock = Mockito.mockStatic(Calculators.View.class);
-             MockedStatic<Searcher> searcherMock = Mockito.mockStatic(Searcher.class)) {
-
-            TinkarPrimitiveImpl impl = createImpl(pdMock);
-
-            ViewCalculatorWithCache mockCalc = Mockito.mock(ViewCalculatorWithCache.class);
-            calcMock.when(Calculators.View::Default).thenReturn(mockCalc);
-
-            NavigationCalculator mockNavCalc = Mockito.mock(NavigationCalculator.class);
-            when(mockCalc.navigationCalculator()).thenReturn(mockNavCalc);
-
-            LongIdSet mockIntIdSet = Mockito.mock(LongIdSet.class);
-            when(mockNavCalc.descendentsOf(any())).thenReturn(mockIntIdSet);
-
-            searcherMock.when(() -> Searcher.descriptionsOf(any())).thenReturn(List.of("desc"));
-
-            List<PublicId> result = impl.descendantsOf(publicId("aaaaaaaa-0000-0000-0000-000000000001"));
-
-            assertThat(result).isEmpty();
-        }
+    void getLidrRecordSemanticsFromTestKit_aConceptThatIsNoTestKit_hasNone() {
+        assertThat(primitive.getLidrRecordSemanticsFromTestKit(MODEL_CONCEPT)).isEmpty();
     }
-
-    // ── parentsOf ────────────────────────────────────────────────────────────
 
     @Test
-    void parentsOf_emptyResult_returnsEmptyList() {
-        try (MockedStatic<PrimitiveData> pdMock = Mockito.mockStatic(PrimitiveData.class);
-             MockedStatic<Calculators.View> calcMock = Mockito.mockStatic(Calculators.View.class);
-             MockedStatic<Searcher> searcherMock = Mockito.mockStatic(Searcher.class)) {
-
-            TinkarPrimitiveImpl impl = createImpl(pdMock);
-
-            ViewCalculatorWithCache mockCalc = Mockito.mock(ViewCalculatorWithCache.class);
-            calcMock.when(Calculators.View::Default).thenReturn(mockCalc);
-
-            NavigationCalculator mockNavCalc = Mockito.mock(NavigationCalculator.class);
-            when(mockCalc.navigationCalculator()).thenReturn(mockNavCalc);
-
-            LongIdList mockIntIdList = Mockito.mock(LongIdList.class);
-            when(mockNavCalc.parentsOf(any())).thenReturn(mockIntIdList);
-
-            searcherMock.when(() -> Searcher.descriptionsOf(any())).thenReturn(List.of("desc"));
-
-            List<PublicId> result = impl.parentsOf(publicId("bbbbbbbb-0000-0000-0000-000000000001"));
-
-            assertThat(result).isEmpty();
-        }
+    void getAllowedResultsFromResultConformance_aConceptThatIsNoResultConformance_hasNone() {
+        assertThat(primitive.getAllowedResultsFromResultConformance(MODEL_CONCEPT)).isEmpty();
     }
 
-    // ── ancestorOf ───────────────────────────────────────────────────────────
+    // ── close ────────────────────────────────────────────────────────────────
 
-    // Tested against a real store in TinkarPrimitiveNavigationTest. A mocked navigation
-    // calculator stubbed the method that was wrong, so the defect could not show here.
-
-    // ── childrenOf ───────────────────────────────────────────────────────────
-
+    /** Last: it stops the store the other tests read. */
     @Test
-    void childrenOf_emptyResult_returnsEmptyList() {
-        try (MockedStatic<PrimitiveData> pdMock = Mockito.mockStatic(PrimitiveData.class);
-             MockedStatic<Calculators.View> calcMock = Mockito.mockStatic(Calculators.View.class);
-             MockedStatic<Searcher> searcherMock = Mockito.mockStatic(Searcher.class)) {
+    @Order(Integer.MAX_VALUE)
+    void close_stopsTheStore_andClosingAgainDoesNothing() {
+        assertThat(PrimitiveData.running()).isTrue();
 
-            TinkarPrimitiveImpl impl = createImpl(pdMock);
+        primitive.close();
+        assertThat(PrimitiveData.running()).isFalse();
 
-            ViewCalculatorWithCache mockCalc = Mockito.mock(ViewCalculatorWithCache.class);
-            calcMock.when(Calculators.View::Default).thenReturn(mockCalc);
-
-            NavigationCalculator mockNavCalc = Mockito.mock(NavigationCalculator.class);
-            when(mockCalc.navigationCalculator()).thenReturn(mockNavCalc);
-
-            LongIdList mockIntIdList = Mockito.mock(LongIdList.class);
-            when(mockNavCalc.childrenOf(any())).thenReturn(mockIntIdList);
-
-            searcherMock.when(() -> Searcher.descriptionsOf(any())).thenReturn(List.of("desc"));
-
-            List<PublicId> result = impl.childrenOf(publicId("dddddddd-0000-0000-0000-000000000001"));
-
-            assertThat(result).isEmpty();
-        }
+        primitive.close();
+        assertThat(PrimitiveData.running()).isFalse();
     }
 
-    // ── helpers ──────────────────────────────────────────────────────────────
-
-    private static TinkarPrimitiveImpl createImpl(MockedStatic<PrimitiveData> pdMock) {
-        pdMock.when(PrimitiveData::running).thenReturn(true);
-        return new TinkarPrimitiveImpl(".", ".", "test-controller");
-    }
-
-    private static PublicId publicId(String uuidStr) {
-        UUID uuid = UUID.fromString(uuidStr);
-        return new PublicId() {
-            @Override
-            public int uuidCount() { return 1; }
-
-            @Override
-            public void forEach(LongConsumer c) {
-                c.accept(uuid.getMostSignificantBits());
-                c.accept(uuid.getLeastSignificantBits());
-            }
-
-            @Override
-            public ImmutableList<UUID> asUuidList() {
-                return Lists.immutable.with(uuid);
-            }
-        };
+    private static List<String> uuids(List<PublicId> publicIds) {
+        return publicIds.stream().map(StarterSetStore::uuidOf).toList();
     }
 }
