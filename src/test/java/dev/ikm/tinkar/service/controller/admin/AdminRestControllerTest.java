@@ -1,151 +1,132 @@
 package dev.ikm.tinkar.service.controller.admin;
 
-import org.eclipse.collections.impl.factory.primitive.LongLists;
+import dev.ikm.tinkar.service.HeldTinkarService;
+import dev.ikm.tinkar.service.StarterSetStore;
+import dev.ikm.tinkar.service.dto.ChangesetJobResult;
 import dev.ikm.tinkar.service.dto.EntityCountSummaryResponse;
-import dev.ikm.tinkar.reasoner.service.ClassifierResults;
+import dev.ikm.tinkar.service.dto.ExportRequest;
 import dev.ikm.tinkar.service.dto.ReasonerResultsResponse;
-import dev.ikm.tinkar.service.service.ReasonerPhaseListener;
 import dev.ikm.tinkar.service.service.AdminJobQueue;
 import dev.ikm.tinkar.service.service.ChangesetJobService;
-import dev.ikm.tinkar.service.dto.ChangesetJobResult;
-import dev.ikm.tinkar.service.dto.ExportRequest;
-import dev.ikm.tinkar.common.service.EntityCountSummary;
-import org.junit.jupiter.api.io.TempDir;
-import java.nio.file.Path;
 import dev.ikm.tinkar.service.service.ReasonerRunManager;
-import dev.ikm.tinkar.service.service.TinkarService;
-import org.eclipse.collections.api.factory.Sets;
-import org.eclipse.collections.api.factory.primitive.IntLists;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.Mock;
-import org.mockito.Mockito;
-import org.mockito.junit.jupiter.MockitoExtension;
+import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.core.io.Resource;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.mock.web.MockMultipartFile;
 
-import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Map;
-import java.util.concurrent.CancellationException;
-import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
 
-@ExtendWith(MockitoExtension.class)
+/**
+ * What the admin REST endpoints answer, over the service against the IKE starter set: imports
+ * and exports of real change sets, and classifications of the starter set.
+ *
+ * <p>The tests that need an import, export or classification in progress hold it part way
+ * through.
+ */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class AdminRestControllerTest {
 
-    @Mock
-    private TinkarService tinkarService;
+    private static final long WAIT_SECONDS = 10;
 
-    // Constructed rather than @InjectMocks: the controller also takes the stream timeout, a long
-    // Mockito cannot supply. The run manager is real — it is what the reasoner endpoints are
-    // about — over the mocked service.
-    private AdminRestController controller;
-
-    private ReasonerRunManager reasonerRuns;
+    private StarterSetStore store;
+    private HeldTinkarService service;
 
     private AdminJobQueue jobs;
+    private ReasonerRunManager reasonerRuns;
+    private AdminRestController controller;
 
     @TempDir
     Path exportDir;
 
-    @BeforeEach
-    void createController() throws Exception {
-        jobs = new AdminJobQueue(3_600_000L);
-        reasonerRuns = new ReasonerRunManager(tinkarService, jobs);
-        ChangesetJobService changesets = new ChangesetJobService(tinkarService, jobs, exportDir.toString(), 3_600_000L);
-        controller = new AdminRestController(tinkarService, reasonerRuns, jobs, changesets, 14_400_000L);
+    @BeforeAll
+    void startStore() throws IOException {
+        store = StarterSetStore.start(AdminRestControllerTest.class);
+        service = store.service();
     }
 
-    // -------------------------------------------------------------------------
-    // importChangeset
-    // -------------------------------------------------------------------------
+    @AfterAll
+    void stopStore() throws IOException {
+        store.close();
+    }
+
+    @BeforeEach
+    void createController() throws IOException {
+        jobs = new AdminJobQueue(3_600_000L);
+        reasonerRuns = new ReasonerRunManager(service, jobs);
+        ChangesetJobService changesets = new ChangesetJobService(service, jobs, exportDir.toString(), 3_600_000L);
+        controller = new AdminRestController(service, reasonerRuns, jobs, changesets, 14_400_000L);
+    }
+
+    // ── importChangeset ──────────────────────────────────────────────────────
 
     @Test
-    void importChangeset_reportsEachCountFromTheImport() throws Exception {
-        // Each count separately: the service used to report the concept count in all four.
-        MockMultipartFile multipartFile = new MockMultipartFile(
-                "file", "test.zip", "application/zip", "fake-zip-bytes".getBytes());
-        when(tinkarService.importChangeset(any(File.class), anyBoolean(), any()))
-                .thenReturn(new EntityCountSummary(1, 2, 3, 4));
+    void importChangeset_importsTheUpload_andReportsEachCount() throws Exception {
+        byte[] zip = Files.readAllBytes(StarterSetStore.PB_STARTER_DATA.toPath());
 
-        ResponseEntity<EntityCountSummaryResponse> response = controller.importChangeset(multipartFile, true);
+        ResponseEntity<EntityCountSummaryResponse> response = controller.importChangeset(starterSet("starter-set.zip"), true);
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(response.getBody().success()).isTrue();
-        assertThat(response.getBody().conceptsCount()).isEqualTo(1);
-        assertThat(response.getBody().semanticsCount()).isEqualTo(2);
-        assertThat(response.getBody().patternsCount()).isEqualTo(3);
-        assertThat(response.getBody().stampsCount()).isEqualTo(4);
+        EntityCountSummaryResponse body = response.getBody();
+        assertThat(body.success()).as(body.errorMessage()).isTrue();
+        assertThat(body.conceptsCount()).isPositive();
+        assertThat(body.semanticsCount()).isPositive();
+        assertThat(body.patternsCount()).isPositive();
+        assertThat(body.stampsCount()).isPositive();
+        assertThat(service.imports().getLast().content()).isEqualTo(zip);
     }
 
     @Test
-    void importChangeset_withMultiPassFalse_passesFalseToService() throws Exception {
-        MockMultipartFile multipartFile = new MockMultipartFile(
-                "file", "test.zip", "application/zip", new byte[]{1, 2, 3});
-        when(tinkarService.importChangeset(any(File.class), anyBoolean(), any()))
-                .thenReturn(new EntityCountSummary(0, 0, 0, 0));
+    void importChangeset_singlePass_importsInOnePass() throws Exception {
+        controller.importChangeset(starterSet("starter-set.zip"), false);
 
-        controller.importChangeset(multipartFile, false);
-
-        verify(tinkarService).importChangeset(any(File.class), Mockito.eq(false), any());
+        assertThat(service.imports().getLast().multiPass()).isFalse();
     }
 
     @Test
-    void importChangeset_whenTheImportFails_returnsErrorResponse() throws Exception {
-        MockMultipartFile multipartFile = new MockMultipartFile(
-                "file", "bad.zip", "application/zip", new byte[]{9});
-        when(tinkarService.importChangeset(any(File.class), anyBoolean(), any()))
-                .thenThrow(new IllegalStateException("Tinkar message value not set"));
-
-        ResponseEntity<EntityCountSummaryResponse> response = controller.importChangeset(multipartFile, true);
+    void importChangeset_aFileThatIsNoChangeset_failsAndSaysWhy() {
+        ResponseEntity<EntityCountSummaryResponse> response = controller.importChangeset(
+                new MockMultipartFile("file", "bad.zip", "application/zip", "not a zip".getBytes()), true);
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(response.getBody().success()).isFalse();
-        assertThat(response.getBody().errorMessage()).contains("Tinkar message value not set");
+        assertThat(response.getBody().errorMessage()).isNotBlank();
     }
 
     @Test
     void importChangeset_deletesTheUploadOnceTheImportEnds() throws Exception {
-        MockMultipartFile multipartFile = new MockMultipartFile(
-                "file", "test.zip", "application/zip", new byte[]{1});
-        java.util.concurrent.atomic.AtomicReference<File> uploaded = new java.util.concurrent.atomic.AtomicReference<>();
-        when(tinkarService.importChangeset(any(File.class), anyBoolean(), any())).thenAnswer(invocation -> {
-            uploaded.set(invocation.getArgument(0));
-            return new EntityCountSummary(0, 0, 0, 0);
-        });
+        controller.importChangeset(starterSet("starter-set.zip"), true);
 
-        controller.importChangeset(multipartFile, true);
-
-        assertThat(uploaded.get()).isNotNull();
-        assertThat(uploaded.get()).doesNotExist();
+        assertThat(service.imports().getLast().file()).doesNotExist();
     }
 
-    // -------------------------------------------------------------------------
-    // export
-    // -------------------------------------------------------------------------
+    // ── export ───────────────────────────────────────────────────────────────
 
     @Test
-    void exportEntities_returnsTheZipTheServiceWrote() throws Exception {
-        when(tinkarService.exportEntities(any(File.class), any(ExportRequest.class), any(), any())).thenAnswer(invocation -> {
-            java.nio.file.Files.writeString(((File) invocation.getArgument(0)).toPath(), "zip-bytes");
-            return new EntityCountSummary(1, 1, 0, 1);
-        });
-
+    void exportEntities_answersTheZipTheExportWrote() throws Exception {
         ResponseEntity<?> response = controller.exportEntities(
                 new ExportRequest(ExportRequest.ExportType.FULL, null, null, null));
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(response.getHeaders().getFirst("Content-Disposition"))
                 .startsWith("attachment; filename=\"tinkar-export-FULL-");
-        assertThat(((org.springframework.core.io.Resource) response.getBody()).contentLength()).isEqualTo(9);
+        Resource zip = (Resource) response.getBody();
+        assertThat(zip.contentLength()).isPositive();
+        try (var in = zip.getInputStream()) {
+            assertThat(in.readNBytes(2)).as("a ZIP").containsExactly('P', 'K');
+        }
     }
 
     @Test
@@ -158,36 +139,25 @@ class AdminRestControllerTest {
     }
 
     @Test
-    void exportEntities_whenTheExportFails_returns500AndLeavesNoFile() throws Exception {
-        when(tinkarService.exportEntities(any(File.class), any(ExportRequest.class), any(), any())).thenAnswer(invocation -> {
-            java.nio.file.Files.writeString(((File) invocation.getArgument(0)).toPath(), "partial");
-            throw new IllegalStateException("store closed");
-        });
+    void exportEntities_whenTheExportFails_answers500AndLeavesNoFile() throws Exception {
+        HeldTinkarService.Hold hold = service.holdNextExport();
+        CompletableFuture<ResponseEntity<?>> response = CompletableFuture.supplyAsync(() ->
+                controller.exportEntities(new ExportRequest(ExportRequest.ExportType.FULL, null, null, null)));
+        assertThat(hold.awaitReached()).isTrue();
 
-        ResponseEntity<?> response = controller.exportEntities(
-                new ExportRequest(ExportRequest.ExportType.FULL, null, null, null));
+        hold.releaseFailing(new IllegalStateException("store closed"));
 
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR);
-        assertThat(((ChangesetJobResult) response.getBody()).errorMessage()).isEqualTo("store closed");
-        try (var left = java.nio.file.Files.list(exportDir)) {
-            assertThat(left).isEmpty();
-        }
+        ResponseEntity<?> failed = response.get(WAIT_SECONDS, TimeUnit.SECONDS);
+        assertThat(failed.getStatusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR);
+        assertThat(((ChangesetJobResult) failed.getBody()).errorMessage()).isEqualTo("store closed");
+        assertThat(filesIn(exportDir)).isZero();
     }
 
     @Test
     void cancelJob_stopsARunningExport_andLeavesNoFile() throws Exception {
-        java.util.concurrent.CountDownLatch running = new java.util.concurrent.CountDownLatch(1);
-        when(tinkarService.exportEntities(any(File.class), any(ExportRequest.class), any(), any())).thenAnswer(invocation -> {
-            java.nio.file.Files.writeString(((File) invocation.getArgument(0)).toPath(), "partial");
-            java.util.function.BooleanSupplier cancelled = invocation.getArgument(3);
-            running.countDown();
-            while (!cancelled.getAsBoolean()) {
-                Thread.sleep(10);
-            }
-            throw new java.util.concurrent.CancellationException("Aggregation cancelled");
-        });
+        HeldTinkarService.Hold hold = service.holdNextExport();
         controller.exportEntitiesStreaming(new ExportRequest(ExportRequest.ExportType.FULL, null, null, null));
-        assertThat(running.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+        assertThat(hold.awaitReached()).isTrue();
         String jobId = jobs.list().getFirst().id();
 
         assertThat(controller.cancelJob(jobId).getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
@@ -197,43 +167,37 @@ class AdminRestControllerTest {
             Thread.sleep(10);
         }
         assertThat(job.summary().state()).isEqualTo(AdminJobQueue.State.CANCELLED);
-        try (var left = java.nio.file.Files.list(exportDir)) {
-            assertThat(left).isEmpty();
-        }
+        assertThat(filesIn(exportDir)).isZero();
     }
 
     @Test
     void cancelJob_refusesAnImport() throws Exception {
-        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
-        when(tinkarService.importChangeset(any(File.class), anyBoolean(), any())).thenAnswer(invocation -> {
-            release.await(5, java.util.concurrent.TimeUnit.SECONDS);
-            return new EntityCountSummary(0, 0, 0, 0);
-        });
-        controller.importChangesetStreaming(new MockMultipartFile("file", "a.zip", "application/zip", new byte[]{1}), true);
+        HeldTinkarService.Hold hold = service.holdNextImport();
+        controller.importChangesetStreaming(starterSet("a.zip"), true);
+        assertThat(hold.awaitReached()).isTrue();
         try {
             ResponseEntity<Map<String, String>> response = controller.cancelJob(jobs.list().getFirst().id());
+
             assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
             assertThat(response.getBody().get("error")).contains("cannot be cancelled");
         } finally {
-            release.countDown();
+            hold.release();
         }
     }
 
     @Test
-    void cancelJob_unknownJob_returns404() {
+    void cancelJob_anUnknownJob_isNotFound() {
         assertThat(controller.cancelJob("no-such-job").getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
     }
 
     @Test
-    void downloadExport_unknownJob_returns404() {
+    void downloadExport_anUnknownJob_isNotFound() {
         assertThat(controller.downloadExport("no-such-job").getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
     }
 
     @Test
     void listJobs_includesFinishedImports() throws Exception {
-        when(tinkarService.importChangeset(any(File.class), anyBoolean(), any()))
-                .thenReturn(new EntityCountSummary(0, 0, 0, 0));
-        controller.importChangeset(new MockMultipartFile("file", "named.zip", "application/zip", new byte[]{1}), true);
+        controller.importChangeset(starterSet("named.zip"), true);
 
         assertThat(controller.listJobs())
                 .singleElement()
@@ -244,46 +208,40 @@ class AdminRestControllerTest {
                 });
     }
 
-    // -------------------------------------------------------------------------
-    // runReasoner
-    // -------------------------------------------------------------------------
+    // ── runReasoner ──────────────────────────────────────────────────────────
 
     @Test
-    void runReasoner_waitsForTheRunAndReturnsItsCounts() throws Exception {
-        ClassifierResults results = Mockito.mock(ClassifierResults.class);
-        when(results.getClassificationConceptSet()).thenReturn(LongLists.immutable.of(1, 2, 3));
-        when(results.getConceptsWithInferredChanges()).thenReturn(LongLists.immutable.of(1));
-        when(results.getConceptsWithNavigationChanges()).thenReturn(LongLists.immutable.empty());
-        when(results.getEquivalentSets()).thenReturn(Sets.immutable.empty());
-        when(tinkarService.runReasoner(any(ReasonerPhaseListener.class), any())).thenReturn(results);
-
+    void runReasoner_waitsForTheRunAndAnswersItsCounts() {
         ResponseEntity<ReasonerResultsResponse> response = controller.runReasoner();
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(response.getBody().success()).isTrue();
-        assertThat(response.getBody().classifiedConceptCount()).isEqualTo(3);
-        assertThat(response.getBody().inferredChangesCount()).isEqualTo(1);
+        ReasonerResultsResponse body = response.getBody();
+        assertThat(body.success()).as(body.errorMessage()).isTrue();
+        assertThat(body.classifiedConceptCount()).isPositive();
+        assertThat(body.cyclesCount()).isZero();
     }
 
     @Test
-    void runReasoner_reportsAFailedRunAsAnError() throws Exception {
-        when(tinkarService.runReasoner(any(ReasonerPhaseListener.class), any()))
-                .thenThrow(new IllegalStateException("Exceptions: 4"));
+    void runReasoner_aFailedRun_isAnsweredAsAnError() throws Exception {
+        HeldTinkarService.Hold hold = service.holdNextClassification();
+        CompletableFuture<ResponseEntity<ReasonerResultsResponse>> response =
+                CompletableFuture.supplyAsync(controller::runReasoner);
+        assertThat(hold.awaitReached()).isTrue();
 
-        ResponseEntity<ReasonerResultsResponse> response = controller.runReasoner();
+        hold.releaseFailing(new IllegalStateException("Exceptions: 4"));
 
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(response.getBody().success()).isFalse();
-        assertThat(response.getBody().errorMessage()).isEqualTo("Exceptions: 4");
+        ReasonerResultsResponse body = response.get(WAIT_SECONDS, TimeUnit.SECONDS).getBody();
+        assertThat(body.success()).isFalse();
+        assertThat(body.errorMessage()).isEqualTo("Exceptions: 4");
     }
 
     @Test
-    void watchReasoner_beforeAnyRun_returns204() {
+    void watchReasoner_beforeAnyRun_hasNoContent() {
         assertThat(controller.watchReasoner().getStatusCode()).isEqualTo(HttpStatus.NO_CONTENT);
     }
 
     @Test
-    void cancelReasoner_whenNothingIsRunning_returns409() {
+    void cancelReasoner_whenNothingIsRunning_conflicts() {
         ResponseEntity<Map<String, String>> response = controller.cancelReasoner();
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
@@ -291,25 +249,37 @@ class AdminRestControllerTest {
     }
 
     @Test
-    void cancelReasoner_whileRunning_returns202AndStopsTheRun() throws Exception {
-        CountDownLatch running = new CountDownLatch(1);
-        when(tinkarService.runReasoner(any(ReasonerPhaseListener.class), any())).thenAnswer(invocation -> {
-            dev.ikm.tinkar.common.service.TrackingCallable<?> tracker = invocation.getArgument(1);
-            running.countDown();
-            while (!tracker.isCancelled()) {
-                Thread.sleep(10);
-            }
-            throw new CancellationException("cancelled");
-        });
-        // Started over the stream endpoint, which — unlike the blocking one — returns at once.
+    void cancelReasoner_whileRunning_isAccepted_andStopsTheRun() throws Exception {
+        HeldTinkarService.Hold hold = service.holdNextClassification();
+        // Started over the stream endpoint, which, unlike the blocking one, answers at once.
         controller.runReasonerStreaming();
-        assertThat(running.await(5, TimeUnit.SECONDS)).isTrue();
+        assertThat(hold.awaitReached()).isTrue();
 
         ResponseEntity<Map<String, String>> response = controller.cancelReasoner();
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
-        java.util.concurrent.CompletableFuture<ReasonerRunManager.Outcome> outcome =
-                new java.util.concurrent.CompletableFuture<>();
+        ReasonerRunManager.Outcome outcome = awaitTheRun();
+        assertThat(outcome.state()).isEqualTo(ReasonerRunManager.State.CANCELLED);
+        assertThat(ReasonerResultsResponse.from(outcome).cancelled()).isTrue();
+    }
+
+    // ── helpers ──────────────────────────────────────────────────────────────
+
+    /** The starter set's change set, uploaded as {@code name}. */
+    private static MockMultipartFile starterSet(String name) throws IOException {
+        return new MockMultipartFile("file", name, "application/zip",
+                Files.readAllBytes(StarterSetStore.PB_STARTER_DATA.toPath()));
+    }
+
+    private static long filesIn(Path directory) throws IOException {
+        try (var files = Files.list(directory)) {
+            return files.count();
+        }
+    }
+
+    /** Waits for the current run to end, whether or not anything is watching it. */
+    private ReasonerRunManager.Outcome awaitTheRun() throws Exception {
+        CompletableFuture<ReasonerRunManager.Outcome> outcome = new CompletableFuture<>();
         reasonerRuns.watch(new ReasonerRunManager.Watcher() {
             @Override
             public void onPhase(ReasonerRunManager.Phase phase) {
@@ -320,7 +290,6 @@ class AdminRestControllerTest {
                 outcome.complete(finished);
             }
         });
-        assertThat(outcome.get(5, TimeUnit.SECONDS).state()).isEqualTo(ReasonerRunManager.State.CANCELLED);
-        assertThat(ReasonerResultsResponse.from(outcome.get()).cancelled()).isTrue();
+        return outcome.get(WAIT_SECONDS, TimeUnit.SECONDS);
     }
 }

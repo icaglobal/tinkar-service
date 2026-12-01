@@ -1,323 +1,173 @@
 package dev.ikm.tinkar.service.controller.graphrag;
 
+import dev.ikm.tinkar.service.StarterSetStore;
 import dev.ikm.tinkar.service.dto.ConceptSearchResponse;
 import dev.ikm.tinkar.service.dto.SearchSortOption;
 import dev.ikm.tinkar.service.dto.TinkarSearchQueryResponse;
-import dev.ikm.tinkar.service.service.TinkarService;
+import dev.ikm.tinkar.terms.KernelConcept;
+import network.ike.foundation.ike.bindings.IkeConcept;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.MethodOrderer;
+import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.InjectMocks;
-import org.mockito.Mock;
-import org.mockito.junit.jupiter.MockitoExtension;
+import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.api.TestMethodOrder;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.*;
+import java.io.IOException;
+import java.util.List;
+import java.util.UUID;
 
-@ExtendWith(MockitoExtension.class)
+import static dev.ikm.tinkar.service.StarterSetStore.uuidOf;
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * What the Graph RAG REST endpoints answer, over the service against the IKE starter set. Each
+ * answers 200, with whether the request succeeded in the body.
+ */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class GraphRAGRestControllerTest {
 
-    @Mock
-    private TinkarService tinkarService;
+    private static final String MODEL_CONCEPT = uuidOf(IkeConcept.MODEL_CONCEPT);
+    private static final String ROOT = uuidOf(KernelConcept.ROOT_VERTEX);
 
-    @InjectMocks
+    private StarterSetStore store;
     private GraphRAGRestController controller;
 
-    // Helper: minimal valid proto that ProtoConversionUtils.toDto() can process without NPE
-    private static dev.ikm.tinkar.service.proto.TinkarSearchQueryResponse validProto() {
-        return dev.ikm.tinkar.service.proto.TinkarSearchQueryResponse.newBuilder()
-                .setSuccess(true)
-                .setCreatedAt(System.currentTimeMillis())
-                .build();
+    @BeforeAll
+    void startStore() throws IOException {
+        store = StarterSetStore.start(GraphRAGRestControllerTest.class);
+        controller = new GraphRAGRestController(store.service());
     }
 
-    // ── search ────────────────────────────────────────────────────────────────
+    @AfterAll
+    void stopStore() throws IOException {
+        store.close();
+    }
+
+    // ── search ───────────────────────────────────────────────────────────────
 
     @Test
-    void search_returns200() {
-        when(tinkarService.search("diabetes")).thenReturn(validProto());
+    void search_answersTheMatches() {
+        TinkarSearchQueryResponse body = ok(controller.search("English"));
 
-        ResponseEntity<TinkarSearchQueryResponse> response = controller.search("diabetes");
+        assertThat(body.success()).as(body.errorMessage()).isTrue();
+        assertThat(body.query()).isEqualTo("English");
+        assertThat(body.results()).isNotEmpty();
+    }
 
+    @Test
+    void conceptSearch_answersAtMostTheConceptsAskedFor_orAllWithoutALimit() {
+        TinkarSearchQueryResponse limited = ok(controller.conceptSearch("English", 2));
+        TinkarSearchQueryResponse unlimited = ok(controller.conceptSearch("English", null));
+
+        assertThat(limited.success()).as(limited.errorMessage()).isTrue();
+        assertThat(limited.results()).isNotEmpty().hasSizeLessThanOrEqualTo(2);
+        assertThat(unlimited.results()).hasSizeGreaterThan(limited.results().size());
+    }
+
+    @Test
+    void conceptSearchWithSort_answersInTheOrderAskedFor() {
+        ConceptSearchResponse grouped = ok(controller.conceptSearchWithSort("English", 5, SearchSortOption.TOP_COMPONENT));
+        ConceptSearchResponse flat = ok(controller.conceptSearchWithSort("English", 5, SearchSortOption.SEMANTIC));
+
+        assertThat(grouped.success()).as(grouped.errorMessage()).isTrue();
+        assertThat(grouped.sortBy()).isEqualTo(SearchSortOption.TOP_COMPONENT);
+        assertThat(grouped.groupedResults()).isNotEmpty();
+        assertThat(flat.sortBy()).isEqualTo(SearchSortOption.SEMANTIC);
+        assertThat(flat.results()).isNotEmpty();
+    }
+
+    // ── concepts by id ───────────────────────────────────────────────────────
+
+    @Test
+    void getEntity_answersTheConcept() {
+        TinkarSearchQueryResponse body = ok(controller.getEntity(MODEL_CONCEPT));
+
+        assertThat(body.success()).as(body.errorMessage()).isTrue();
+        assertThat(fullyQualifiedNames(body)).containsExactly("Model concept");
+    }
+
+    @Test
+    void getChildConcepts_answersTheConceptsDirectlyUnderIt() {
+        TinkarSearchQueryResponse body = ok(controller.getChildConcepts(ROOT));
+
+        assertThat(body.success()).as(body.errorMessage()).isTrue();
+        assertThat(fullyQualifiedNames(body)).contains("Model concept");
+    }
+
+    @Test
+    void getDescendantConcepts_answersMoreThanTheChildren() {
+        TinkarSearchQueryResponse children = ok(controller.getChildConcepts(MODEL_CONCEPT));
+        TinkarSearchQueryResponse descendants = ok(controller.getDescendantConcepts(MODEL_CONCEPT));
+
+        assertThat(descendants.success()).as(descendants.errorMessage()).isTrue();
+        assertThat(descendants.results()).hasSizeGreaterThan(children.results().size());
+    }
+
+    @Test
+    void aConceptTheKnowledgeBaseDoesNotHold_isAnsweredWithAnErrorInTheBody() {
+        String unknown = UUID.randomUUID().toString();
+
+        TinkarSearchQueryResponse body = ok(controller.getEntity(unknown));
+
+        assertThat(body.success()).isFalse();
+        assertThat(body.errorMessage()).contains(unknown);
+    }
+
+    // ── LIDR ─────────────────────────────────────────────────────────────────
+
+    // The starter set holds no LIDR records, so a concept has none.
+
+    @Test
+    void getLIDRRecordConceptsFromTestKit_answersNoneForAConceptThatIsNoTestKit() {
+        TinkarSearchQueryResponse body = ok(controller.getLIDRRecordConceptsFromTestKit(MODEL_CONCEPT));
+
+        assertThat(body.success()).as(body.errorMessage()).isTrue();
+        assertThat(body.totalCount()).isZero();
+    }
+
+    @Test
+    void getAllowedResultConceptsFromResultConformance_answersNoneForAConceptThatIsNoResultConformance() {
+        TinkarSearchQueryResponse body = ok(controller.getAllowedResultConceptsFromResultConformance(MODEL_CONCEPT));
+
+        assertThat(body.success()).as(body.errorMessage()).isTrue();
+        assertThat(body.totalCount()).isZero();
+    }
+
+    @Test
+    void getResultConformanceConceptsFromLIDRRecord_aConceptTheKnowledgeBaseDoesNotHold_isAnsweredWithAnError() {
+        String unknown = UUID.randomUUID().toString();
+
+        TinkarSearchQueryResponse body = ok(controller.getResultConformanceConceptsFromLIDRRecord(unknown));
+
+        assertThat(body.success()).isFalse();
+        assertThat(body.errorMessage()).contains(unknown);
+    }
+
+    // ── rebuildSearchIndex ───────────────────────────────────────────────────
+
+    /** Last: the rebuild runs on after the call returns, and a search while it runs could miss. */
+    @Test
+    @Order(Integer.MAX_VALUE)
+    void rebuildSearchIndex_answersThatTheRebuildStarted() {
+        assertThat(ok(controller.rebuildSearchIndex())).containsIgnoringCase("started");
+    }
+
+    // ── helpers ──────────────────────────────────────────────────────────────
+
+    private static <T> T ok(ResponseEntity<T> response) {
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-    }
-
-    @Test
-    void search_callsServiceWithCorrectQuery() {
-        when(tinkarService.search("diabetes")).thenReturn(validProto());
-
-        controller.search("diabetes");
-
-        verify(tinkarService).search("diabetes");
-    }
-
-    @Test
-    void search_responseBodyIsNotNull() {
-        when(tinkarService.search("chronic lung")).thenReturn(validProto());
-
-        ResponseEntity<TinkarSearchQueryResponse> response = controller.search("chronic lung");
-
         assertThat(response.getBody()).isNotNull();
+        return response.getBody();
     }
 
-    // ── conceptSearch ─────────────────────────────────────────────────────────
-
-    @Test
-    void conceptSearch_returns200() {
-        when(tinkarService.conceptSearch("blood", 10)).thenReturn(validProto());
-
-        ResponseEntity<TinkarSearchQueryResponse> response = controller.conceptSearch("blood", 10);
-
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-    }
-
-    @Test
-    void conceptSearch_callsServiceWithCorrectArgs() {
-        when(tinkarService.conceptSearch("blood", 10)).thenReturn(validProto());
-
-        controller.conceptSearch("blood", 10);
-
-        verify(tinkarService).conceptSearch("blood", 10);
-    }
-
-    @Test
-    void conceptSearch_nullMaxResults_passedThrough() {
-        when(tinkarService.conceptSearch("heart", null)).thenReturn(validProto());
-
-        ResponseEntity<TinkarSearchQueryResponse> response = controller.conceptSearch("heart", null);
-
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-        verify(tinkarService).conceptSearch("heart", null);
-    }
-
-    @Test
-    void conceptSearch_responseBodyIsNotNull() {
-        when(tinkarService.conceptSearch("lung", 5)).thenReturn(validProto());
-
-        assertThat(controller.conceptSearch("lung", 5).getBody()).isNotNull();
-    }
-
-    // ── conceptSearchWithSort ─────────────────────────────────────────────────
-
-    @Test
-    void conceptSearchWithSort_returns200() {
-        ConceptSearchResponse dto = mock(ConceptSearchResponse.class);
-        when(tinkarService.conceptSearchWithSort("fever", 20, SearchSortOption.TOP_COMPONENT)).thenReturn(dto);
-
-        ResponseEntity<ConceptSearchResponse> response =
-                controller.conceptSearchWithSort("fever", 20, SearchSortOption.TOP_COMPONENT);
-
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-    }
-
-    @Test
-    void conceptSearchWithSort_callsServiceWithCorrectArgs() {
-        ConceptSearchResponse dto = mock(ConceptSearchResponse.class);
-        when(tinkarService.conceptSearchWithSort("fever", 20, SearchSortOption.SEMANTIC)).thenReturn(dto);
-
-        controller.conceptSearchWithSort("fever", 20, SearchSortOption.SEMANTIC);
-
-        verify(tinkarService).conceptSearchWithSort("fever", 20, SearchSortOption.SEMANTIC);
-    }
-
-    @Test
-    void conceptSearchWithSort_responseBodyIsNotNull() {
-        ConceptSearchResponse dto = mock(ConceptSearchResponse.class);
-        when(tinkarService.conceptSearchWithSort("pain", null, null)).thenReturn(dto);
-
-        assertThat(controller.conceptSearchWithSort("pain", null, null).getBody()).isNotNull();
-    }
-
-    // ── getEntity ─────────────────────────────────────────────────────────────
-
-    @Test
-    void getEntity_returns200() {
-        when(tinkarService.getEntity("concept-id-1")).thenReturn(validProto());
-
-        ResponseEntity<TinkarSearchQueryResponse> response = controller.getEntity("concept-id-1");
-
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-    }
-
-    @Test
-    void getEntity_callsServiceWithCorrectConceptId() {
-        when(tinkarService.getEntity("concept-id-1")).thenReturn(validProto());
-
-        controller.getEntity("concept-id-1");
-
-        verify(tinkarService).getEntity("concept-id-1");
-    }
-
-    @Test
-    void getEntity_responseBodyIsNotNull() {
-        when(tinkarService.getEntity("concept-id-2")).thenReturn(validProto());
-
-        assertThat(controller.getEntity("concept-id-2").getBody()).isNotNull();
-    }
-
-    // ── getChildConcepts ──────────────────────────────────────────────────────
-
-    @Test
-    void getChildConcepts_returns200() {
-        when(tinkarService.getChildConcepts("parent-id")).thenReturn(validProto());
-
-        ResponseEntity<TinkarSearchQueryResponse> response = controller.getChildConcepts("parent-id");
-
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-    }
-
-    @Test
-    void getChildConcepts_callsServiceWithCorrectConceptId() {
-        when(tinkarService.getChildConcepts("parent-id")).thenReturn(validProto());
-
-        controller.getChildConcepts("parent-id");
-
-        verify(tinkarService).getChildConcepts("parent-id");
-    }
-
-    @Test
-    void getChildConcepts_responseBodyIsNotNull() {
-        when(tinkarService.getChildConcepts("parent-id")).thenReturn(validProto());
-
-        assertThat(controller.getChildConcepts("parent-id").getBody()).isNotNull();
-    }
-
-    // ── getDescendantConcepts ─────────────────────────────────────────────────
-
-    @Test
-    void getDescendantConcepts_returns200() {
-        when(tinkarService.getDescendantConcepts("root-id")).thenReturn(validProto());
-
-        ResponseEntity<TinkarSearchQueryResponse> response = controller.getDescendantConcepts("root-id");
-
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-    }
-
-    @Test
-    void getDescendantConcepts_callsServiceWithCorrectConceptId() {
-        when(tinkarService.getDescendantConcepts("root-id")).thenReturn(validProto());
-
-        controller.getDescendantConcepts("root-id");
-
-        verify(tinkarService).getDescendantConcepts("root-id");
-    }
-
-    @Test
-    void getDescendantConcepts_responseBodyIsNotNull() {
-        when(tinkarService.getDescendantConcepts("root-id")).thenReturn(validProto());
-
-        assertThat(controller.getDescendantConcepts("root-id").getBody()).isNotNull();
-    }
-
-    // ── getLIDRRecordConceptsFromTestKit ──────────────────────────────────────
-
-    @Test
-    void getLIDRRecordConceptsFromTestKit_returns200() {
-        when(tinkarService.getLIDRRecordConceptsFromTestKit("testkit-id")).thenReturn(validProto());
-
-        ResponseEntity<TinkarSearchQueryResponse> response =
-                controller.getLIDRRecordConceptsFromTestKit("testkit-id");
-
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-    }
-
-    @Test
-    void getLIDRRecordConceptsFromTestKit_callsServiceWithCorrectId() {
-        when(tinkarService.getLIDRRecordConceptsFromTestKit("testkit-id")).thenReturn(validProto());
-
-        controller.getLIDRRecordConceptsFromTestKit("testkit-id");
-
-        verify(tinkarService).getLIDRRecordConceptsFromTestKit("testkit-id");
-    }
-
-    @Test
-    void getLIDRRecordConceptsFromTestKit_responseBodyIsNotNull() {
-        when(tinkarService.getLIDRRecordConceptsFromTestKit("testkit-id")).thenReturn(validProto());
-
-        assertThat(controller.getLIDRRecordConceptsFromTestKit("testkit-id").getBody()).isNotNull();
-    }
-
-    // ── getResultConformanceConceptsFromLIDRRecord ────────────────────────────
-
-    @Test
-    void getResultConformanceConceptsFromLIDRRecord_returns200() {
-        when(tinkarService.getResultConformanceConceptsFromLIDRRecord("lidr-id")).thenReturn(validProto());
-
-        ResponseEntity<TinkarSearchQueryResponse> response =
-                controller.getResultConformanceConceptsFromLIDRRecord("lidr-id");
-
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-    }
-
-    @Test
-    void getResultConformanceConceptsFromLIDRRecord_callsServiceWithCorrectId() {
-        when(tinkarService.getResultConformanceConceptsFromLIDRRecord("lidr-id")).thenReturn(validProto());
-
-        controller.getResultConformanceConceptsFromLIDRRecord("lidr-id");
-
-        verify(tinkarService).getResultConformanceConceptsFromLIDRRecord("lidr-id");
-    }
-
-    @Test
-    void getResultConformanceConceptsFromLIDRRecord_responseBodyIsNotNull() {
-        when(tinkarService.getResultConformanceConceptsFromLIDRRecord("lidr-id")).thenReturn(validProto());
-
-        assertThat(controller.getResultConformanceConceptsFromLIDRRecord("lidr-id").getBody()).isNotNull();
-    }
-
-    // ── getAllowedResultConceptsFromResultConformance ──────────────────────────
-
-    @Test
-    void getAllowedResultConceptsFromResultConformance_returns200() {
-        when(tinkarService.getAllowedResultConceptsFromResultConformance("conformance-id")).thenReturn(validProto());
-
-        ResponseEntity<TinkarSearchQueryResponse> response =
-                controller.getAllowedResultConceptsFromResultConformance("conformance-id");
-
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-    }
-
-    @Test
-    void getAllowedResultConceptsFromResultConformance_callsServiceWithCorrectId() {
-        when(tinkarService.getAllowedResultConceptsFromResultConformance("conformance-id")).thenReturn(validProto());
-
-        controller.getAllowedResultConceptsFromResultConformance("conformance-id");
-
-        verify(tinkarService).getAllowedResultConceptsFromResultConformance("conformance-id");
-    }
-
-    @Test
-    void getAllowedResultConceptsFromResultConformance_responseBodyIsNotNull() {
-        when(tinkarService.getAllowedResultConceptsFromResultConformance("conformance-id")).thenReturn(validProto());
-
-        assertThat(controller.getAllowedResultConceptsFromResultConformance("conformance-id").getBody()).isNotNull();
-    }
-
-    // ── rebuildSearchIndex ────────────────────────────────────────────────────
-
-    @Test
-    void rebuildSearchIndex_returns200() {
-        when(tinkarService.rebuildSearchIndex()).thenReturn("Index rebuild started");
-
-        ResponseEntity<String> response = controller.rebuildSearchIndex();
-
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-    }
-
-    @Test
-    void rebuildSearchIndex_callsService() {
-        when(tinkarService.rebuildSearchIndex()).thenReturn("Index rebuild started");
-
-        controller.rebuildSearchIndex();
-
-        verify(tinkarService).rebuildSearchIndex();
-    }
-
-    @Test
-    void rebuildSearchIndex_responseBodyIsNotNull() {
-        when(tinkarService.rebuildSearchIndex()).thenReturn("Index rebuild started");
-
-        assertThat(controller.rebuildSearchIndex().getBody()).isNotNull();
+    private static List<String> fullyQualifiedNames(TinkarSearchQueryResponse body) {
+        return body.results().stream()
+                .map(result -> result.descriptions().fullyQualifiedName())
+                .toList();
     }
 }

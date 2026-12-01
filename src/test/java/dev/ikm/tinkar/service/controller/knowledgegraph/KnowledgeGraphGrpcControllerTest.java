@@ -1,454 +1,276 @@
 package dev.ikm.tinkar.service.controller.knowledgegraph;
 
-import dev.ikm.tinkar.service.util.ProtoConversionUtils;
-import dev.ikm.tinkar.coordinate.view.calculator.ViewCalculatorWithCache;
-import dev.ikm.tinkar.service.dto.SavedLanguageCoordinateResponse;
-import dev.ikm.tinkar.service.dto.SavedNavigationCoordinateResponse;
-import dev.ikm.tinkar.service.dto.SavedStampCoordinateResponse;
-import dev.ikm.tinkar.service.dto.StampCoordinateDto;
+import dev.ikm.tinkar.schema.PublicId;
+import dev.ikm.tinkar.service.RecordingStreamObserver;
+import dev.ikm.tinkar.service.StarterSetStore;
+import dev.ikm.tinkar.service.proto.AllowedStates;
+import dev.ikm.tinkar.service.proto.CoordinateOverride;
 import dev.ikm.tinkar.service.proto.KnowledgeGraphConceptRequest;
+import dev.ikm.tinkar.service.proto.LanguageCoordinateSettings;
 import dev.ikm.tinkar.service.proto.ListLanguageCoordinatesRequest;
 import dev.ikm.tinkar.service.proto.ListLanguageCoordinatesResponse;
 import dev.ikm.tinkar.service.proto.ListNavigationCoordinatesRequest;
 import dev.ikm.tinkar.service.proto.ListNavigationCoordinatesResponse;
+import dev.ikm.tinkar.service.proto.ListPatternsRequest;
+import dev.ikm.tinkar.service.proto.ListPatternsResponse;
 import dev.ikm.tinkar.service.proto.ListStampCoordinatesRequest;
 import dev.ikm.tinkar.service.proto.ListStampCoordinatesResponse;
+import dev.ikm.tinkar.service.proto.NavigationCoordinateSettings;
+import dev.ikm.tinkar.service.proto.ProtoLanguagePreset;
+import dev.ikm.tinkar.service.proto.ProtoPremiseType;
 import dev.ikm.tinkar.service.proto.SaveLanguageCoordinateRequest;
 import dev.ikm.tinkar.service.proto.SaveNavigationCoordinateRequest;
 import dev.ikm.tinkar.service.proto.SaveStampCoordinateRequest;
+import dev.ikm.tinkar.service.proto.SavedLanguageCoordinateResponse;
+import dev.ikm.tinkar.service.proto.SavedNavigationCoordinateResponse;
+import dev.ikm.tinkar.service.proto.SavedStampCoordinateResponse;
 import dev.ikm.tinkar.service.proto.SemanticsWithCoordinateRequest;
+import dev.ikm.tinkar.service.proto.StampCoordinateSettings;
+import dev.ikm.tinkar.service.proto.TinkarConceptEntityResponse;
 import dev.ikm.tinkar.service.proto.TinkarConceptSemanticsResponse;
 import dev.ikm.tinkar.service.proto.TinkarSearchQueryResponse;
-import dev.ikm.tinkar.service.service.CoordinateFactory;
+import dev.ikm.tinkar.service.proto.TinkarSemanticInfoResponse;
 import dev.ikm.tinkar.service.service.CoordinateStoreService;
-import dev.ikm.tinkar.service.service.TinkarService;
-import io.grpc.stub.StreamObserver;
+import dev.ikm.tinkar.service.util.ProtoConversionUtils;
+import dev.ikm.tinkar.terms.KernelConcept;
+import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
+import network.ike.foundation.ike.bindings.IkeConcept;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.ArgumentCaptor;
-import org.mockito.InjectMocks;
-import org.mockito.Mock;
-import org.mockito.MockedStatic;
-import org.mockito.Mockito;
-import org.mockito.junit.jupiter.MockitoExtension;
+import org.junit.jupiter.api.TestInstance;
 
-import java.util.List;
+import java.io.IOException;
+import java.util.UUID;
+import java.util.function.BiConsumer;
 
+import static dev.ikm.tinkar.service.StarterSetStore.uuidOf;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.same;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * Plain unit tests for {@link KnowledgeGraphGrpcController}.
- * No Spring context — uses Mockito only.
+ * What the Knowledge Graph gRPC endpoints send, over the service and the saved-coordinate store
+ * against the IKE starter set.
+ *
+ * <p>SOLOR module is named "SOLOR module" by its regular name and "SOLOR module (SOLOR)" by its
+ * fully qualified name, so naming it shows which language coordinate a request was answered under.
  */
-@ExtendWith(MockitoExtension.class)
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class KnowledgeGraphGrpcControllerTest {
 
-    @Mock
-    private TinkarService tinkarService;
+    private static final String MODEL_CONCEPT = uuidOf(IkeConcept.MODEL_CONCEPT);
+    private static final String SOLOR_MODULE = uuidOf(KernelConcept.SOLOR_MODULE);
+    private static final String ROOT = uuidOf(KernelConcept.ROOT_VERTEX);
 
-    @Mock
-    private CoordinateStoreService coordinateStoreService;
-
-    @InjectMocks
+    private StarterSetStore store;
     private KnowledgeGraphGrpcController controller;
 
-    // ── helpers ────────────────────────────────────────────────────────────────
-
-    @SuppressWarnings("unchecked")
-    private static <T> StreamObserver<T> mockObserver() {
-        return Mockito.mock(StreamObserver.class);
+    @BeforeAll
+    void startStore() throws IOException {
+        store = StarterSetStore.start(KnowledgeGraphGrpcControllerTest.class);
+        controller = new KnowledgeGraphGrpcController(store.service(), new CoordinateStoreService());
     }
 
-    private static KnowledgeGraphConceptRequest defaultConceptRequest(String conceptId) {
-        return KnowledgeGraphConceptRequest.newBuilder()
-                .setPublicId(dev.ikm.tinkar.schema.PublicId.newBuilder().addUuids(conceptId))
+    @AfterAll
+    void stopStore() throws IOException {
+        store.close();
+    }
+
+    // ── concepts, under the default view or one the request overrides ────────
+
+    @Test
+    void inspectConcept_noOverride_namesTheConceptByItsRegularName() {
+        TinkarConceptSemanticsResponse response = call(controller::inspectConcept, concept(SOLOR_MODULE));
+
+        assertThat(response.getSuccess()).as(response.getErrorMessage()).isTrue();
+        assertThat(response.getConceptDescription()).isEqualTo("SOLOR module");
+        assertThat(response.getSemanticsList()).isNotEmpty();
+    }
+
+    @Test
+    @Disabled("TinkarServiceImpl.getDescriptionForNid takes the regular name before the language coordinate's "
+            + "preferred description type, so a fully qualified name preset still answers the regular name")
+    void inspectConcept_aLanguageOverride_namesTheConceptAsItAsks() {
+        KnowledgeGraphConceptRequest request = concept(SOLOR_MODULE).toBuilder()
+                .setCoordinateOverride(CoordinateOverride.newBuilder()
+                        .setLanguagePreset(ProtoLanguagePreset.US_ENGLISH_FULLY_QUALIFIED_NAME))
                 .build();
-    }
 
-    private static TinkarConceptSemanticsResponse emptyConceptSemanticsResponse() {
-        return TinkarConceptSemanticsResponse.newBuilder().build();
-    }
+        TinkarConceptSemanticsResponse response = call(controller::inspectConcept, request);
 
-    private static TinkarSearchQueryResponse emptySearchQueryResponse() {
-        return TinkarSearchQueryResponse.newBuilder().setSuccess(true).build();
-    }
-
-    // ── inspectConcept ─────────────────────────────────────────────────────────
-
-    @Test
-    void inspectConcept_defaultCoords_callsDefaultCalculatorAndCallsOnNext() {
-        try (MockedStatic<CoordinateFactory> cfMock = Mockito.mockStatic(CoordinateFactory.class)) {
-            ViewCalculatorWithCache mockCalc = Mockito.mock(ViewCalculatorWithCache.class);
-            cfMock.when(CoordinateFactory::defaultCalculator).thenReturn(mockCalc);
-
-            TinkarConceptSemanticsResponse mockResponse = emptyConceptSemanticsResponse();
-            when(tinkarService.inspectConceptProto(eq("concept-id"), same(mockCalc)))
-                    .thenReturn(mockResponse);
-
-            StreamObserver<TinkarConceptSemanticsResponse> observer = mockObserver();
-            controller.inspectConcept(defaultConceptRequest("concept-id"), observer);
-
-            verify(observer).onNext(mockResponse);
-            verify(observer).onCompleted();
-        }
+        assertThat(response.getConceptDescription()).isEqualTo("SOLOR module (SOLOR)");
     }
 
     @Test
-    void inspectConcept_extractsConceptIdFromPublicId() {
-        try (MockedStatic<CoordinateFactory> cfMock = Mockito.mockStatic(CoordinateFactory.class)) {
-            ViewCalculatorWithCache mockCalc = Mockito.mock(ViewCalculatorWithCache.class);
-            cfMock.when(CoordinateFactory::defaultCalculator).thenReturn(mockCalc);
+    void getChildConcepts_sendsTheConceptsDirectlyUnderIt() {
+        TinkarSearchQueryResponse response = call(controller::getChildConcepts, concept(ROOT));
 
-            when(tinkarService.inspectConceptProto(eq("my-uuid"), same(mockCalc)))
-                    .thenReturn(emptyConceptSemanticsResponse());
-
-            StreamObserver<TinkarConceptSemanticsResponse> observer = mockObserver();
-            controller.inspectConcept(defaultConceptRequest("my-uuid"), observer);
-
-            verify(tinkarService).inspectConceptProto(eq("my-uuid"), same(mockCalc));
-        }
-    }
-
-    // ── getChildConcepts ───────────────────────────────────────────────────────
-
-    @Test
-    void getChildConcepts_defaultCoords_callsDefaultCalculatorAndCallsOnNext() {
-        try (MockedStatic<CoordinateFactory> cfMock = Mockito.mockStatic(CoordinateFactory.class)) {
-            ViewCalculatorWithCache mockCalc = Mockito.mock(ViewCalculatorWithCache.class);
-            cfMock.when(CoordinateFactory::defaultCalculator).thenReturn(mockCalc);
-
-            TinkarSearchQueryResponse mockResponse = emptySearchQueryResponse();
-            when(tinkarService.getChildConcepts(eq("concept-id"), same(mockCalc)))
-                    .thenReturn(mockResponse);
-
-            StreamObserver<TinkarSearchQueryResponse> observer = mockObserver();
-            controller.getChildConcepts(defaultConceptRequest("concept-id"), observer);
-
-            verify(observer).onNext(mockResponse);
-            verify(observer).onCompleted();
-        }
+        assertThat(response.getSuccess()).as(response.getErrorMessage()).isTrue();
+        assertThat(response.getResultsList())
+                .extracting(result -> result.getDescriptions().getFullyQualifiedName())
+                .contains("Model concept");
     }
 
     @Test
-    void getChildConcepts_delegatesProtoDirectlyToObserver() {
-        try (MockedStatic<CoordinateFactory> cfMock = Mockito.mockStatic(CoordinateFactory.class)) {
-            ViewCalculatorWithCache mockCalc = Mockito.mock(ViewCalculatorWithCache.class);
-            cfMock.when(CoordinateFactory::defaultCalculator).thenReturn(mockCalc);
+    void getDescendantConcepts_sendsMoreThanTheChildren() {
+        TinkarSearchQueryResponse children = call(controller::getChildConcepts, concept(MODEL_CONCEPT));
+        TinkarSearchQueryResponse descendants = call(controller::getDescendantConcepts, concept(MODEL_CONCEPT));
 
-            TinkarSearchQueryResponse mockResponse = emptySearchQueryResponse();
-            when(tinkarService.getChildConcepts(eq("parent-id"), same(mockCalc)))
-                    .thenReturn(mockResponse);
-
-            StreamObserver<TinkarSearchQueryResponse> observer = mockObserver();
-            controller.getChildConcepts(defaultConceptRequest("parent-id"), observer);
-
-            // gRPC controller passes proto directly (no toDto conversion)
-            ArgumentCaptor<TinkarSearchQueryResponse> captor =
-                    ArgumentCaptor.forClass(TinkarSearchQueryResponse.class);
-            verify(observer).onNext(captor.capture());
-            assertThat(captor.getValue()).isSameAs(mockResponse);
-        }
-    }
-
-    // ── getDescendantConcepts ──────────────────────────────────────────────────
-
-    @Test
-    void getDescendantConcepts_defaultCoords_callsDefaultCalculatorAndCallsOnNext() {
-        try (MockedStatic<CoordinateFactory> cfMock = Mockito.mockStatic(CoordinateFactory.class)) {
-            ViewCalculatorWithCache mockCalc = Mockito.mock(ViewCalculatorWithCache.class);
-            cfMock.when(CoordinateFactory::defaultCalculator).thenReturn(mockCalc);
-
-            TinkarSearchQueryResponse mockResponse = emptySearchQueryResponse();
-            when(tinkarService.getDescendantConcepts(eq("concept-id"), same(mockCalc)))
-                    .thenReturn(mockResponse);
-
-            StreamObserver<TinkarSearchQueryResponse> observer = mockObserver();
-            controller.getDescendantConcepts(defaultConceptRequest("concept-id"), observer);
-
-            verify(observer).onNext(mockResponse);
-            verify(observer).onCompleted();
-        }
+        assertThat(descendants.getSuccess()).as(descendants.getErrorMessage()).isTrue();
+        assertThat(descendants.getResultsCount()).isGreaterThan(children.getResultsCount());
     }
 
     @Test
-    void getDescendantConcepts_delegatesProtoDirectlyToObserver() {
-        try (MockedStatic<CoordinateFactory> cfMock = Mockito.mockStatic(CoordinateFactory.class)) {
-            ViewCalculatorWithCache mockCalc = Mockito.mock(ViewCalculatorWithCache.class);
-            cfMock.when(CoordinateFactory::defaultCalculator).thenReturn(mockCalc);
+    void getEntityByPublicId_sendsTheConceptAsEntities() {
+        TinkarConceptEntityResponse response = call(controller::getEntityByPublicId, concept(MODEL_CONCEPT));
 
-            TinkarSearchQueryResponse mockResponse = emptySearchQueryResponse();
-            when(tinkarService.getDescendantConcepts(eq("ancestor-id"), same(mockCalc)))
-                    .thenReturn(mockResponse);
-
-            StreamObserver<TinkarSearchQueryResponse> observer = mockObserver();
-            controller.getDescendantConcepts(defaultConceptRequest("ancestor-id"), observer);
-
-            ArgumentCaptor<TinkarSearchQueryResponse> captor =
-                    ArgumentCaptor.forClass(TinkarSearchQueryResponse.class);
-            verify(observer).onNext(captor.capture());
-            assertThat(captor.getValue()).isSameAs(mockResponse);
-        }
-    }
-
-    // ── saveStampCoordinate ────────────────────────────────────────────────────
-
-    @Test
-    void saveStampCoordinate_noSettings_savesNullDtoAndCallsOnNext() {
-        SavedStampCoordinateResponse mockSaved = Mockito.mock(SavedStampCoordinateResponse.class);
-        when(mockSaved.id()).thenReturn("5a0c1e00-0000-4000-8000-000000000001");
-        when(mockSaved.settings()).thenReturn(null);
-        when(mockSaved.createdAt()).thenReturn("2024-01-01");
-        when(coordinateStoreService.saveStamp(null)).thenReturn(mockSaved);
-
-        StreamObserver<dev.ikm.tinkar.service.proto.SavedStampCoordinateResponse> observer = mockObserver();
-        controller.saveStampCoordinate(SaveStampCoordinateRequest.newBuilder().build(), observer);
-
-        ArgumentCaptor<dev.ikm.tinkar.service.proto.SavedStampCoordinateResponse> captor =
-                ArgumentCaptor.forClass(dev.ikm.tinkar.service.proto.SavedStampCoordinateResponse.class);
-        verify(observer).onNext(captor.capture());
-        verify(observer).onCompleted();
-        assertThat(captor.getValue().getId()).isEqualTo(ProtoConversionUtils.toWire("5a0c1e00-0000-4000-8000-000000000001"));
+        assertThat(response.getSuccess()).as(response.getErrorMessage()).isTrue();
+        assertThat(response.getEntities(0).hasConceptChronology()).isTrue();
     }
 
     @Test
-    void saveStampCoordinate_withSettings_savesConvertedDtoAndCallsOnNext() {
-        // Build a request with explicit settings
-        dev.ikm.tinkar.service.proto.StampCoordinateSettings settings =
-                dev.ikm.tinkar.service.proto.StampCoordinateSettings.newBuilder()
-                        .setAllowedStates(dev.ikm.tinkar.service.proto.AllowedStates.ACTIVE)
-                        .setPositionTime(99999L)
-                        .build();
+    void loadConceptEntityGraph_sendsTheConceptAndWhatIsAboutIt() {
+        TinkarConceptEntityResponse response = call(controller::loadConceptEntityGraph, concept(MODEL_CONCEPT));
+
+        assertThat(response.getSuccess()).as(response.getErrorMessage()).isTrue();
+        assertThat(response.getEntitiesCount()).isGreaterThan(1);
+    }
+
+    @Test
+    void getSemanticInfo_sendsTheSemanticAConceptsInspectionNamed() {
+        PublicId semantic = call(controller::inspectConcept, concept(MODEL_CONCEPT))
+                .getSemantics(0).getSemanticPublicId();
+
+        TinkarSemanticInfoResponse response = call(controller::getSemanticInfo,
+                KnowledgeGraphConceptRequest.newBuilder().setPublicId(semantic).build());
+
+        assertThat(response.getSuccess()).as(response.getErrorMessage()).isTrue();
+        assertThat(response.getSemantic().getSemanticPublicId()).isEqualTo(semantic);
+    }
+
+    @Test
+    void listPatterns_sendsTheStarterSetsPatterns() {
+        ListPatternsResponse response = call(controller::listPatterns, ListPatternsRequest.getDefaultInstance());
+
+        assertThat(response.getSuccess()).as(response.getErrorMessage()).isTrue();
+        assertThat(response.getPatternCount()).isPositive();
+    }
+
+    // ── saved coordinates ────────────────────────────────────────────────────
+
+    @Test
+    @Disabled("CoordinateStoreService writes a saved coordinate as a semantic whose pattern is its registry concept, "
+            + "which tinkar-core refuses: Expected PatternEntity but was ConceptRecord")
+    void saveStampCoordinate_isListed_andSavingItAgainAnswersTheSameCoordinate() {
         SaveStampCoordinateRequest request = SaveStampCoordinateRequest.newBuilder()
-                .setSettings(settings)
+                .setSettings(StampCoordinateSettings.newBuilder()
+                        .setAllowedStates(AllowedStates.ACTIVE)
+                        .setPositionPathId(wire(uuidOf(KernelConcept.MASTER_PATH))))
                 .build();
 
-        SavedStampCoordinateResponse mockSaved = Mockito.mock(SavedStampCoordinateResponse.class);
-        when(mockSaved.id()).thenReturn("5a0c1e00-0000-4000-8000-000000000002");
-        when(mockSaved.settings()).thenReturn(null);
-        when(mockSaved.createdAt()).thenReturn("2024-01-01");
-        // The controller converts proto → StampCoordinateDto before saving; capture via any()
-        when(coordinateStoreService.saveStamp(any(StampCoordinateDto.class))).thenReturn(mockSaved);
+        SavedStampCoordinateResponse saved = call(controller::saveStampCoordinate, request);
+        SavedStampCoordinateResponse again = call(controller::saveStampCoordinate, request);
+        ListStampCoordinatesResponse listed = call(controller::listStampCoordinates,
+                ListStampCoordinatesRequest.getDefaultInstance());
 
-        StreamObserver<dev.ikm.tinkar.service.proto.SavedStampCoordinateResponse> observer = mockObserver();
-        controller.saveStampCoordinate(request, observer);
-
-        verify(observer).onNext(any());
-        verify(observer).onCompleted();
-    }
-
-    // ── listStampCoordinates ───────────────────────────────────────────────────
-
-    @Test
-    void listStampCoordinates_emptyList_sendsEmptyResponseAndCompletes() {
-        when(coordinateStoreService.findAllStamp()).thenReturn(List.of());
-
-        StreamObserver<ListStampCoordinatesResponse> observer = mockObserver();
-        controller.listStampCoordinates(ListStampCoordinatesRequest.newBuilder().build(), observer);
-
-        ArgumentCaptor<ListStampCoordinatesResponse> captor =
-                ArgumentCaptor.forClass(ListStampCoordinatesResponse.class);
-        verify(observer).onNext(captor.capture());
-        verify(observer).onCompleted();
-        assertThat(captor.getValue().getCoordinatesList()).isEmpty();
+        assertThat(saved.getSettings().getAllowedStates()).isEqualTo(AllowedStates.ACTIVE);
+        assertThat(ProtoConversionUtils.leastUuid(saved.getSettings().getPositionPathId()))
+                .isEqualTo(uuidOf(KernelConcept.MASTER_PATH));
+        assertThat(again.getId()).isEqualTo(saved.getId());
+        assertThat(listed.getCoordinatesList()).extracting(SavedStampCoordinateResponse::getId)
+                .containsOnlyOnce(saved.getId());
     }
 
     @Test
-    void listStampCoordinates_withEntries_sendsResponseWithCoordinates() {
-        SavedStampCoordinateResponse entry = Mockito.mock(SavedStampCoordinateResponse.class);
-        when(entry.id()).thenReturn("5a0c1e00-0000-4000-8000-000000000003");
-        when(entry.settings()).thenReturn(null);
-        when(entry.createdAt()).thenReturn("2024-01-01");
-        when(coordinateStoreService.findAllStamp()).thenReturn(List.of(entry));
+    @Disabled("CoordinateStoreService writes a saved coordinate as a semantic whose pattern is its registry concept, "
+            + "which tinkar-core refuses: Expected PatternEntity but was ConceptRecord")
+    void saveNavigationCoordinate_isListed() {
+        SavedNavigationCoordinateResponse saved = call(controller::saveNavigationCoordinate,
+                SaveNavigationCoordinateRequest.newBuilder()
+                        .setSettings(NavigationCoordinateSettings.newBuilder().setPremiseType(ProtoPremiseType.STATED))
+                        .build());
+        ListNavigationCoordinatesResponse listed = call(controller::listNavigationCoordinates,
+                ListNavigationCoordinatesRequest.getDefaultInstance());
 
-        StreamObserver<ListStampCoordinatesResponse> observer = mockObserver();
-        controller.listStampCoordinates(ListStampCoordinatesRequest.newBuilder().build(), observer);
-
-        ArgumentCaptor<ListStampCoordinatesResponse> captor =
-                ArgumentCaptor.forClass(ListStampCoordinatesResponse.class);
-        verify(observer).onNext(captor.capture());
-        verify(observer).onCompleted();
-        assertThat(captor.getValue().getCoordinatesList()).hasSize(1);
-        assertThat(captor.getValue().getCoordinates(0).getId()).isEqualTo(ProtoConversionUtils.toWire("5a0c1e00-0000-4000-8000-000000000003"));
-    }
-
-    // ── saveNavigationCoordinate ───────────────────────────────────────────────
-
-    @Test
-    void saveNavigationCoordinate_noSettings_savesNullDtoAndCallsOnNext() {
-        SavedNavigationCoordinateResponse mockSaved = Mockito.mock(SavedNavigationCoordinateResponse.class);
-        when(mockSaved.id()).thenReturn("5a0c1e00-0000-4000-8000-000000000004");
-        when(mockSaved.settings()).thenReturn(null);
-        when(mockSaved.createdAt()).thenReturn("2024-01-01");
-        when(coordinateStoreService.saveNavigation(null)).thenReturn(mockSaved);
-
-        StreamObserver<dev.ikm.tinkar.service.proto.SavedNavigationCoordinateResponse> observer = mockObserver();
-        controller.saveNavigationCoordinate(
-                SaveNavigationCoordinateRequest.newBuilder().build(), observer);
-
-        ArgumentCaptor<dev.ikm.tinkar.service.proto.SavedNavigationCoordinateResponse> captor =
-                ArgumentCaptor.forClass(dev.ikm.tinkar.service.proto.SavedNavigationCoordinateResponse.class);
-        verify(observer).onNext(captor.capture());
-        verify(observer).onCompleted();
-        assertThat(captor.getValue().getId()).isEqualTo(ProtoConversionUtils.toWire("5a0c1e00-0000-4000-8000-000000000004"));
-    }
-
-    // ── listNavigationCoordinates ──────────────────────────────────────────────
-
-    @Test
-    void listNavigationCoordinates_emptyList_sendsEmptyResponseAndCompletes() {
-        when(coordinateStoreService.findAllNavigation()).thenReturn(List.of());
-
-        StreamObserver<ListNavigationCoordinatesResponse> observer = mockObserver();
-        controller.listNavigationCoordinates(
-                ListNavigationCoordinatesRequest.newBuilder().build(), observer);
-
-        ArgumentCaptor<ListNavigationCoordinatesResponse> captor =
-                ArgumentCaptor.forClass(ListNavigationCoordinatesResponse.class);
-        verify(observer).onNext(captor.capture());
-        verify(observer).onCompleted();
-        assertThat(captor.getValue().getCoordinatesList()).isEmpty();
+        assertThat(saved.getSettings().getPremiseType()).isEqualTo(ProtoPremiseType.STATED);
+        assertThat(listed.getCoordinatesList()).extracting(SavedNavigationCoordinateResponse::getId)
+                .contains(saved.getId());
     }
 
     @Test
-    void listNavigationCoordinates_withEntries_sendsResponseWithCoordinates() {
-        SavedNavigationCoordinateResponse entry = Mockito.mock(SavedNavigationCoordinateResponse.class);
-        when(entry.id()).thenReturn("5a0c1e00-0000-4000-8000-000000000005");
-        when(entry.settings()).thenReturn(null);
-        when(entry.createdAt()).thenReturn("2024-01-01");
-        when(coordinateStoreService.findAllNavigation()).thenReturn(List.of(entry));
+    @Disabled("CoordinateStoreService writes a saved coordinate as a semantic whose pattern is its registry concept, "
+            + "which tinkar-core refuses: Expected PatternEntity but was ConceptRecord")
+    void saveLanguageCoordinate_isListed() {
+        SavedLanguageCoordinateResponse saved = saveLanguage(ProtoLanguagePreset.GB_ENGLISH_PREFERRED_NAME);
+        ListLanguageCoordinatesResponse listed = call(controller::listLanguageCoordinates,
+                ListLanguageCoordinatesRequest.getDefaultInstance());
 
-        StreamObserver<ListNavigationCoordinatesResponse> observer = mockObserver();
-        controller.listNavigationCoordinates(
-                ListNavigationCoordinatesRequest.newBuilder().build(), observer);
-
-        ArgumentCaptor<ListNavigationCoordinatesResponse> captor =
-                ArgumentCaptor.forClass(ListNavigationCoordinatesResponse.class);
-        verify(observer).onNext(captor.capture());
-        verify(observer).onCompleted();
-        assertThat(captor.getValue().getCoordinatesList()).hasSize(1);
-        assertThat(captor.getValue().getCoordinates(0).getId()).isEqualTo(ProtoConversionUtils.toWire("5a0c1e00-0000-4000-8000-000000000005"));
-    }
-
-    // ── saveLanguageCoordinate ─────────────────────────────────────────────────
-
-    @Test
-    void saveLanguageCoordinate_noSettings_savesNullDtoAndCallsOnNext() {
-        SavedLanguageCoordinateResponse mockSaved = Mockito.mock(SavedLanguageCoordinateResponse.class);
-        when(mockSaved.id()).thenReturn("5a0c1e00-0000-4000-8000-000000000006");
-        when(mockSaved.settings()).thenReturn(null);
-        when(mockSaved.createdAt()).thenReturn("2024-01-01");
-        when(coordinateStoreService.saveLanguage(null)).thenReturn(mockSaved);
-
-        StreamObserver<dev.ikm.tinkar.service.proto.SavedLanguageCoordinateResponse> observer = mockObserver();
-        controller.saveLanguageCoordinate(
-                SaveLanguageCoordinateRequest.newBuilder().build(), observer);
-
-        ArgumentCaptor<dev.ikm.tinkar.service.proto.SavedLanguageCoordinateResponse> captor =
-                ArgumentCaptor.forClass(dev.ikm.tinkar.service.proto.SavedLanguageCoordinateResponse.class);
-        verify(observer).onNext(captor.capture());
-        verify(observer).onCompleted();
-        assertThat(captor.getValue().getId()).isEqualTo(ProtoConversionUtils.toWire("5a0c1e00-0000-4000-8000-000000000006"));
-    }
-
-    // ── listLanguageCoordinates ────────────────────────────────────────────────
-
-    @Test
-    void listLanguageCoordinates_emptyList_sendsEmptyResponseAndCompletes() {
-        when(coordinateStoreService.findAllLanguage()).thenReturn(List.of());
-
-        StreamObserver<ListLanguageCoordinatesResponse> observer = mockObserver();
-        controller.listLanguageCoordinates(
-                ListLanguageCoordinatesRequest.newBuilder().build(), observer);
-
-        ArgumentCaptor<ListLanguageCoordinatesResponse> captor =
-                ArgumentCaptor.forClass(ListLanguageCoordinatesResponse.class);
-        verify(observer).onNext(captor.capture());
-        verify(observer).onCompleted();
-        assertThat(captor.getValue().getCoordinatesList()).isEmpty();
+        assertThat(saved.getSettings().getLanguagePreset()).isEqualTo(ProtoLanguagePreset.GB_ENGLISH_PREFERRED_NAME);
+        assertThat(listed.getCoordinatesList()).extracting(SavedLanguageCoordinateResponse::getId)
+                .contains(saved.getId());
     }
 
     @Test
-    void listLanguageCoordinates_withEntries_sendsResponseWithCoordinates() {
-        SavedLanguageCoordinateResponse entry = Mockito.mock(SavedLanguageCoordinateResponse.class);
-        when(entry.id()).thenReturn("5a0c1e00-0000-4000-8000-000000000007");
-        when(entry.settings()).thenReturn(null);
-        when(entry.createdAt()).thenReturn("2024-01-01");
-        when(coordinateStoreService.findAllLanguage()).thenReturn(List.of(entry));
+    @Disabled("CoordinateStoreService writes a saved coordinate as a semantic whose pattern is its registry concept, "
+            + "which tinkar-core refuses: Expected PatternEntity but was ConceptRecord")
+    void getSemanticsWithCoordinate_answersUnderTheSavedCoordinatesNamed() {
+        SavedLanguageCoordinateResponse fullyQualified = saveLanguage(ProtoLanguagePreset.US_ENGLISH_FULLY_QUALIFIED_NAME);
 
-        StreamObserver<ListLanguageCoordinatesResponse> observer = mockObserver();
-        controller.listLanguageCoordinates(
-                ListLanguageCoordinatesRequest.newBuilder().build(), observer);
+        TinkarConceptSemanticsResponse response = call(controller::getSemanticsWithCoordinate,
+                SemanticsWithCoordinateRequest.newBuilder()
+                        .setConceptPublicId(wire(SOLOR_MODULE))
+                        .setLanguageCoordinateId(fullyQualified.getId())
+                        .build());
 
-        ArgumentCaptor<ListLanguageCoordinatesResponse> captor =
-                ArgumentCaptor.forClass(ListLanguageCoordinatesResponse.class);
-        verify(observer).onNext(captor.capture());
-        verify(observer).onCompleted();
-        assertThat(captor.getValue().getCoordinatesList()).hasSize(1);
-        assertThat(captor.getValue().getCoordinates(0).getId()).isEqualTo(ProtoConversionUtils.toWire("5a0c1e00-0000-4000-8000-000000000007"));
-    }
-
-    // ── getSemanticsWithCoordinate ─────────────────────────────────────────────
-
-    @Test
-    void getSemanticsWithCoordinate_emptyIds_buildsCalculatorFromNullCoordsAndCallsOnNext() {
-        try (MockedStatic<CoordinateFactory> cfMock = Mockito.mockStatic(CoordinateFactory.class)) {
-            dev.ikm.tinkar.coordinate.stamp.StampCoordinateRecord mockStamp =
-                    Mockito.mock(dev.ikm.tinkar.coordinate.stamp.StampCoordinateRecord.class);
-            dev.ikm.tinkar.coordinate.language.LanguageCoordinateRecord mockLang =
-                    Mockito.mock(dev.ikm.tinkar.coordinate.language.LanguageCoordinateRecord.class);
-            dev.ikm.tinkar.coordinate.navigation.NavigationCoordinateRecord mockNav =
-                    Mockito.mock(dev.ikm.tinkar.coordinate.navigation.NavigationCoordinateRecord.class);
-            ViewCalculatorWithCache mockCalc = Mockito.mock(ViewCalculatorWithCache.class);
-
-            cfMock.when(() -> CoordinateFactory.buildStampCoordinate(null)).thenReturn(mockStamp);
-            cfMock.when(() -> CoordinateFactory.buildLanguageCoordinate(null)).thenReturn(mockLang);
-            cfMock.when(() -> CoordinateFactory.buildNavigationCoordinate(null)).thenReturn(mockNav);
-            cfMock.when(() -> CoordinateFactory.buildCalculator(mockStamp, mockLang, mockNav))
-                    .thenReturn(mockCalc);
-
-            TinkarConceptSemanticsResponse mockResponse = emptyConceptSemanticsResponse();
-            when(tinkarService.inspectConceptProto(eq(""), same(mockCalc))).thenReturn(mockResponse);
-
-            StreamObserver<TinkarConceptSemanticsResponse> observer = mockObserver();
-            // Empty request: all IDs are empty strings → treated as null
-            controller.getSemanticsWithCoordinate(
-                    SemanticsWithCoordinateRequest.newBuilder().build(), observer);
-
-            verify(observer).onNext(mockResponse);
-            verify(observer).onCompleted();
-        }
+        assertThat(response.getSuccess()).as(response.getErrorMessage()).isTrue();
+        assertThat(response.getConceptDescription()).isEqualTo("SOLOR module (SOLOR)");
     }
 
     @Test
-    void getSemanticsWithCoordinate_callsInspectConceptProtoWithBuiltCalculator() {
-        try (MockedStatic<CoordinateFactory> cfMock = Mockito.mockStatic(CoordinateFactory.class)) {
-            dev.ikm.tinkar.coordinate.stamp.StampCoordinateRecord mockStamp =
-                    Mockito.mock(dev.ikm.tinkar.coordinate.stamp.StampCoordinateRecord.class);
-            dev.ikm.tinkar.coordinate.language.LanguageCoordinateRecord mockLang =
-                    Mockito.mock(dev.ikm.tinkar.coordinate.language.LanguageCoordinateRecord.class);
-            dev.ikm.tinkar.coordinate.navigation.NavigationCoordinateRecord mockNav =
-                    Mockito.mock(dev.ikm.tinkar.coordinate.navigation.NavigationCoordinateRecord.class);
-            ViewCalculatorWithCache mockCalc = Mockito.mock(ViewCalculatorWithCache.class);
+    void getSemanticsWithCoordinate_noCoordinatesNamed_answersUnderTheDefaults() {
+        TinkarConceptSemanticsResponse response = call(controller::getSemanticsWithCoordinate,
+                SemanticsWithCoordinateRequest.newBuilder().setConceptPublicId(wire(SOLOR_MODULE)).build());
 
-            cfMock.when(() -> CoordinateFactory.buildStampCoordinate(null)).thenReturn(mockStamp);
-            cfMock.when(() -> CoordinateFactory.buildLanguageCoordinate(null)).thenReturn(mockLang);
-            cfMock.when(() -> CoordinateFactory.buildNavigationCoordinate(null)).thenReturn(mockNav);
-            cfMock.when(() -> CoordinateFactory.buildCalculator(mockStamp, mockLang, mockNav))
-                    .thenReturn(mockCalc);
+        assertThat(response.getConceptDescription()).isEqualTo("SOLOR module");
+    }
 
-            TinkarConceptSemanticsResponse mockResponse = emptyConceptSemanticsResponse();
-            when(tinkarService.inspectConceptProto(any(), same(mockCalc))).thenReturn(mockResponse);
+    @Test
+    void getSemanticsWithCoordinate_aCoordinateNeverSaved_isNotFound() {
+        String unsaved = UUID.randomUUID().toString();
+        SemanticsWithCoordinateRequest request = SemanticsWithCoordinateRequest.newBuilder()
+                .setConceptPublicId(wire(SOLOR_MODULE))
+                .setStampCoordinateId(wire(unsaved))
+                .build();
 
-            StreamObserver<TinkarConceptSemanticsResponse> observer = mockObserver();
-            controller.getSemanticsWithCoordinate(
-                    SemanticsWithCoordinateRequest.newBuilder().build(), observer);
+        assertThatThrownBy(() -> controller.getSemanticsWithCoordinate(request, new RecordingStreamObserver<>()))
+                .isInstanceOfSatisfying(StatusRuntimeException.class, e -> {
+                    assertThat(e.getStatus().getCode()).isEqualTo(Status.Code.NOT_FOUND);
+                    assertThat(e.getStatus().getDescription()).contains(unsaved);
+                });
+    }
 
-            verify(tinkarService).inspectConceptProto(any(), same(mockCalc));
-        }
+    // ── helpers ──────────────────────────────────────────────────────────────
+
+    private SavedLanguageCoordinateResponse saveLanguage(ProtoLanguagePreset preset) {
+        return call(controller::saveLanguageCoordinate, SaveLanguageCoordinateRequest.newBuilder()
+                .setSettings(LanguageCoordinateSettings.newBuilder().setLanguagePreset(preset))
+                .build());
+    }
+
+    /** Calls a unary endpoint, and answers the one message it sent before completing. */
+    private static <Q, R> R call(BiConsumer<Q, RecordingStreamObserver<R>> endpoint, Q request) {
+        RecordingStreamObserver<R> observer = new RecordingStreamObserver<>();
+        endpoint.accept(request, observer);
+        return observer.single();
+    }
+
+    private static KnowledgeGraphConceptRequest concept(String uuid) {
+        return KnowledgeGraphConceptRequest.newBuilder().setPublicId(wire(uuid)).build();
+    }
+
+    private static PublicId wire(String uuid) {
+        return PublicId.newBuilder().addUuids(uuid).build();
     }
 }

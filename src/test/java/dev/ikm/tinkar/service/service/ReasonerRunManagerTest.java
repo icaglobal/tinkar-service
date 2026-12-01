@@ -1,75 +1,62 @@
 package dev.ikm.tinkar.service.service;
 
-import dev.ikm.tinkar.common.service.TrackingCallable;
-import dev.ikm.tinkar.reasoner.service.ClassifierResults;
+import dev.ikm.tinkar.service.HeldTinkarService;
+import dev.ikm.tinkar.service.StarterSetStore;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
 
+import java.io.IOException;
 import java.util.List;
-import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.times;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
 
+/**
+ * How {@link ReasonerRunManager} queues, shares, cancels and replays a classification of the IKE
+ * starter set.
+ *
+ * <p>A classification of the starter set ends before a test could act while it runs, so the tests
+ * that need a run in progress hold it once it has reported its first phase.
+ */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class ReasonerRunManagerTest {
 
-    private static final long WAIT_SECONDS = 5;
+    private static final long WAIT_SECONDS = 10;
 
-    private TinkarService tinkarService;
+    /** The phases a classification reports, in order. */
+    private static final List<String> EVERY_PHASE = List.of("phase 1", "phase 2", "phase 3", "phase 4");
+
+    private StarterSetStore store;
+    private HeldTinkarService service;
     private ReasonerRunManager manager;
+    private int classificationsBefore;
 
-    /** Released to let the fake pipeline move past its first phase. */
-    private CountDownLatch proceed;
-    /** Counted down once the fake pipeline has reported its first phase. */
-    private CountDownLatch firstPhaseReported;
-    /** The tracker the manager handed the most recent run. */
-    private final AtomicReference<TrackingCallable<?>> tracker = new AtomicReference<>();
-    /** What the fake pipeline does after its first phase, if not to succeed. */
-    private final AtomicReference<RuntimeException> failWith = new AtomicReference<>();
-    private final ClassifierResults results = mock(ClassifierResults.class);
+    @BeforeAll
+    void startStore() throws IOException {
+        store = StarterSetStore.start(ReasonerRunManagerTest.class);
+        service = store.service();
+    }
+
+    @AfterAll
+    void stopStore() throws IOException {
+        store.close();
+    }
 
     @BeforeEach
-    void setUp() throws Exception {
-        tinkarService = mock(TinkarService.class);
-        manager = new ReasonerRunManager(tinkarService, new AdminJobQueue(3_600_000L));
-        proceed = new CountDownLatch(1);
-        firstPhaseReported = new CountDownLatch(1);
-
-        // A pipeline that reports step 1, waits to be let go, then — unless cancelled or told to
-        // fail — reports step 2 and succeeds. Mirrors how the real one reacts to its tracker.
-        when(tinkarService.runReasoner(any(), any())).thenAnswer(invocation -> {
-            ReasonerPhaseListener listener = invocation.getArgument(0);
-            TrackingCallable<?> runTracker = invocation.getArgument(1);
-            tracker.set(runTracker);
-            listener.onPhaseComplete(1, 2, "first");
-            firstPhaseReported.countDown();
-            while (!proceed.await(20, TimeUnit.MILLISECONDS)) {
-                if (runTracker.isCancelled()) {
-                    throw new CancellationException("cancelled");
-                }
-            }
-            if (failWith.get() != null) {
-                throw failWith.get();
-            }
-            listener.onPhaseComplete(2, 2, "second");
-            return results;
-        });
+    void newManager() {
+        manager = new ReasonerRunManager(service, new AdminJobQueue(3_600_000L));
+        classificationsBefore = service.classifications();
     }
 
     @AfterEach
-    void tearDown() {
-        proceed.countDown();
+    void shutDown() {
         manager.shutdown();
     }
 
@@ -78,34 +65,35 @@ class ReasonerRunManagerTest {
         RecordingWatcher watcher = new RecordingWatcher();
 
         ReasonerRunManager.Attachment attachment = manager.runOrAttach(watcher);
-        proceed.countDown();
         ReasonerRunManager.Outcome outcome = watcher.awaitOutcome();
 
         assertThat(attachment.started()).isTrue();
-        assertThat(watcher.events).containsExactly("attached started=true", "phase 1", "phase 2");
-        assertThat(outcome.state()).isEqualTo(ReasonerRunManager.State.SUCCEEDED);
-        assertThat(outcome.results()).isSameAs(results);
+        assertThat(outcome.state()).as(outcome.errorMessage()).isEqualTo(ReasonerRunManager.State.SUCCEEDED);
+        assertThat(watcher.events).containsExactlyElementsOf(withAttached(true, EVERY_PHASE));
+        assertThat(outcome.results().getClassificationConceptSet().size()).isPositive();
     }
 
     @Test
     void runOrAttach_whileRunning_joinsTheRunAndReplaysWhatItMissed() throws Exception {
+        HeldTinkarService.Hold hold = service.holdNextClassification();
         RecordingWatcher first = new RecordingWatcher();
         manager.runOrAttach(first);
-        awaitFirstPhase();
+        assertThat(hold.awaitReached()).isTrue();
 
         RecordingWatcher second = new RecordingWatcher();
         ReasonerRunManager.Attachment attachment = manager.runOrAttach(second);
-        proceed.countDown();
+        hold.release();
 
         assertThat(attachment.started()).isFalse();
         assertThat(second.awaitOutcome().state()).isEqualTo(ReasonerRunManager.State.SUCCEEDED);
-        assertThat(second.events).containsExactly("attached started=false", "phase 1", "phase 2");
+        assertThat(second.events).containsExactlyElementsOf(withAttached(false, EVERY_PHASE));
         assertThat(first.awaitOutcome().state()).isEqualTo(ReasonerRunManager.State.SUCCEEDED);
-        verify(tinkarService, times(1)).runReasoner(any(), any());
+        assertThat(service.classifications() - classificationsBefore).as("classifications run").isEqualTo(1);
     }
 
     @Test
     void aWatcherThatGoesAway_isDetached_andTheRunCarriesOn() throws Exception {
+        HeldTinkarService.Hold hold = service.holdNextClassification();
         AtomicInteger phasesSeen = new AtomicInteger();
         ReasonerRunManager.Watcher gone = new ReasonerRunManager.Watcher() {
             @Override
@@ -120,29 +108,28 @@ class ReasonerRunManagerTest {
             }
         };
         manager.runOrAttach(gone);
-        awaitFirstPhase();
-        proceed.countDown();
+        assertThat(hold.awaitReached()).isTrue();
+        hold.release();
 
         RecordingWatcher later = new RecordingWatcher();
         awaitIdle();
         manager.watch(later);
 
-        assertThat(tracker.get().isCancelled()).isFalse();
         assertThat(later.awaitOutcome().state()).isEqualTo(ReasonerRunManager.State.SUCCEEDED);
         assertThat(phasesSeen).hasValue(1);
     }
 
     @Test
     void detach_stopsEventsWithoutStoppingTheRun() throws Exception {
+        HeldTinkarService.Hold hold = service.holdNextClassification();
         RecordingWatcher watcher = new RecordingWatcher();
         ReasonerRunManager.Run run = manager.runOrAttach(watcher).run();
-        awaitFirstPhase();
+        assertThat(hold.awaitReached()).isTrue();
 
         manager.detach(run, watcher);
-        proceed.countDown();
+        hold.release();
         awaitIdle();
 
-        assertThat(tracker.get().isCancelled()).isFalse();
         assertThat(run.outcome()).map(ReasonerRunManager.Outcome::state)
                 .contains(ReasonerRunManager.State.SUCCEEDED);
         assertThat(watcher.events).containsExactly("attached started=true", "phase 1");
@@ -156,54 +143,51 @@ class ReasonerRunManagerTest {
 
     @Test
     void cancel_whileRunning_stopsTheRunAndTellsEveryWatcher() throws Exception {
+        HeldTinkarService.Hold hold = service.holdNextClassification();
         RecordingWatcher watcher = new RecordingWatcher();
         manager.runOrAttach(watcher);
-        awaitFirstPhase();
+        assertThat(hold.awaitReached()).isTrue();
 
         assertThat(manager.cancel()).isTrue();
 
         assertThat(watcher.awaitOutcome().state()).isEqualTo(ReasonerRunManager.State.CANCELLED);
-        assertThat(tracker.get().isCancelled()).isTrue();
         assertThat(manager.cancel()).isFalse();
     }
 
     @Test
     void watch_beforeAnyRun_findsNothing() throws Exception {
         assertThat(manager.watch(new RecordingWatcher())).isEmpty();
-        verify(tinkarService, times(0)).runReasoner(any());
+        assertThat(service.classifications()).isEqualTo(classificationsBefore);
     }
 
     @Test
     void watch_afterTheRunEnded_replaysItsPhasesAndOutcome() throws Exception {
         manager.runOrAttach(new RecordingWatcher());
-        proceed.countDown();
         awaitIdle();
 
         RecordingWatcher later = new RecordingWatcher();
         assertThat(manager.watch(later)).isPresent();
 
         assertThat(later.awaitOutcome().state()).isEqualTo(ReasonerRunManager.State.SUCCEEDED);
-        assertThat(later.events).containsExactly("attached started=false", "phase 1", "phase 2");
-        verify(tinkarService, times(1)).runReasoner(any(), any());
+        assertThat(later.events).containsExactlyElementsOf(withAttached(false, EVERY_PHASE));
+        assertThat(service.classifications() - classificationsBefore).as("classifications run").isEqualTo(1);
     }
 
     @Test
     void aFailedRun_reportsWhy_andTheNextRequestStartsAFreshRun() throws Exception {
-        failWith.set(new IllegalStateException("ELK ran out of memory"));
+        HeldTinkarService.Hold hold = service.holdNextClassification();
         RecordingWatcher watcher = new RecordingWatcher();
         manager.runOrAttach(watcher);
-        proceed.countDown();
+        assertThat(hold.awaitReached()).isTrue();
+        hold.releaseFailing(new IllegalStateException("ELK ran out of memory"));
 
         ReasonerRunManager.Outcome outcome = watcher.awaitOutcome();
         assertThat(outcome.state()).isEqualTo(ReasonerRunManager.State.FAILED);
         assertThat(outcome.errorMessage()).isEqualTo("ELK ran out of memory");
 
-        failWith.set(null);
-        assertThat(manager.runOrAttach(new RecordingWatcher()).started()).isTrue();
-    }
-
-    private void awaitFirstPhase() throws InterruptedException {
-        assertThat(firstPhaseReported.await(WAIT_SECONDS, TimeUnit.SECONDS)).isTrue();
+        RecordingWatcher next = new RecordingWatcher();
+        assertThat(manager.runOrAttach(next).started()).isTrue();
+        assertThat(next.awaitOutcome().state()).isEqualTo(ReasonerRunManager.State.SUCCEEDED);
     }
 
     /** Waits for the current run to end, whether or not anything is watching it. */
@@ -211,6 +195,13 @@ class ReasonerRunManagerTest {
         RecordingWatcher probe = new RecordingWatcher();
         manager.watch(probe);
         probe.awaitOutcome();
+    }
+
+    private static List<String> withAttached(boolean started, List<String> phases) {
+        List<String> events = new java.util.ArrayList<>();
+        events.add("attached started=" + started);
+        events.addAll(phases);
+        return events;
     }
 
     private static final class RecordingWatcher implements ReasonerRunManager.Watcher {

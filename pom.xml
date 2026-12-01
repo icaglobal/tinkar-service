@@ -237,6 +237,18 @@
             <artifactId>spring-boot-starter-test</artifactId>
             <version>${spring-boot.version}</version>
             <scope>test</scope>
+            <!-- No mocks: the tests run the service against the IKE starter set in a real store. A
+                 mock stubs the very behavior a test should check, and hid defects that the store showed. -->
+            <exclusions>
+                <exclusion>
+                    <groupId>org.mockito</groupId>
+                    <artifactId>mockito-core</artifactId>
+                </exclusion>
+                <exclusion>
+                    <groupId>org.mockito</groupId>
+                    <artifactId>mockito-junit-jupiter</artifactId>
+                </exclusion>
+            </exclusions>
         </dependency>
         <!-- The IKE starter set's bindings (IkeConcept, IkePattern) for the components the tests name beyond the kernel. -->
         <dependency>
@@ -375,14 +387,6 @@
                 <artifactId>maven-dependency-plugin</artifactId>
                 <version>3.8.1</version>
                 <executions>
-                    <execution>
-                        <!-- Names each dependency's jar in a property, such as org.mockito:mockito-core:jar,
-                             for the test JVMs' argument line below. -->
-                        <id>dependency-jar-properties</id>
-                        <goals>
-                            <goal>properties</goal>
-                        </goals>
-                    </execution>
                     <execution>
                         <id>unpack-tinkar-schema-proto</id>
                         <phase>initialize</phase>
@@ -523,6 +527,11 @@
                 <artifactId>maven-surefire-plugin</artifactId>
                 <version>3.5.3</version>
                 <configuration>
+                    <!-- A test class needs a JVM of its own (ike-parent: reuseForks false), since the
+                         store cannot start again in a JVM where it has stopped. Each class keeps its
+                         store in its own temporary directory, so the classes run side by side: one
+                         JVM per core instead of ike-parent's one at a time. -->
+                    <forkCount>1C</forkCount>
                     <!-- Lucene 10.5.1 turns its Vector API code on only up to Java 26 and warns on 27.
                          The property raises that limit; the full suite passes with it. Drop it when
                          a Lucene release supports Java 27. -->
@@ -534,13 +543,9 @@
                          choice in every forked JVM. Naming logback makes the choice without them.
                          SLF4J still reports the named provider at its INFO level, one line on stderr
                          in every forked JVM, which the build report counts as a warning; its internal
-                         verbosity at WARN keeps that line and still shows its warnings and errors.
-                         Mockito is loaded as an agent when the JVM starts, as its documentation asks: it
-                         otherwise attaches itself in every test JVM, and it and the JDK print five lines
-                         about the dynamic attach on stderr, which the build report counts as warnings. -->
+                         verbosity at WARN keeps that line and still shows its warnings and errors. -->
                     <argLine>@{argLine} --enable-preview --enable-native-access=ALL-UNNAMED --sun-misc-unsafe-memory-access=allow -Djava.util.logging.manager=org.apache.logging.log4j.jul.LogManager -Dlog4j.jul.LoggerAdapter=org.apache.logging.log4j.jul.CoreLoggerAdapter -Dnet.bytebuddy.experimental=true
                         -Dslf4j.provider=ch.qos.logback.classic.spi.LogbackServiceProvider -Dslf4j.internal.verbosity=WARN
-                        -javaagent:${org.mockito:mockito-core:jar}
                         --add-modules jdk.incubator.vector -Dorg.apache.lucene.vectorization.upperJavaFeatureVersion=27</argLine>
                 </configuration>
             </plugin>
