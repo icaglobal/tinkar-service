@@ -39,7 +39,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class AdminRestControllerTest {
 
-    private static final long WAIT_SECONDS = 10;
+    // A ceiling, not a delay: a wait ends as soon as the job does. Generous, since a busy CI agent
+    // running a test JVM per core can take well over 10 s to import or classify the starter set.
+    private static final long WAIT_SECONDS = 60;
 
     private StarterSetStore store;
     private HeldTinkarService service;

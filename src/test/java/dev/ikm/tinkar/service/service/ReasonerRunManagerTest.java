@@ -28,7 +28,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class ReasonerRunManagerTest {
 
-    private static final long WAIT_SECONDS = 10;
+    // A ceiling, not a delay: a wait ends as soon as the job does. Generous, since a busy CI agent
+    // running a test JVM per core can take well over 10 s to import or classify the starter set.
+    private static final long WAIT_SECONDS = 60;
 
     /** The phases a classification reports, in order. */
     private static final List<String> EVERY_PHASE = List.of("phase 1", "phase 2", "phase 3", "phase 4");

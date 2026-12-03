@@ -1100,6 +1100,26 @@ public class TinkarServiceImpl implements TinkarService {
     }
 
     /**
+     * A component's description of the first type its language coordinates prefer that it has.
+     *
+     * @param lc  the language calculator
+     * @param nid the component's nid in this store
+     * @return the description's text, or empty when it has none of the preferred types
+     */
+    private static Optional<String> preferredDescriptionText(
+            dev.ikm.tinkar.coordinate.language.calculator.LanguageCalculator lc, long nid) {
+        for (var coordinate : lc.languageCoordinateList()) {
+            for (long typeNid : coordinate.descriptionTypePreferenceNidList().toArray()) {
+                Optional<String> text = lc.getDescriptionTextForComponentOfType(nid, typeNid);
+                if (text.isPresent()) {
+                    return text;
+                }
+            }
+        }
+        return Optional.empty();
+    }
+
+    /**
      * The name written for a component under the request's view.
      *
      * @param nid  the component's nid in this store
@@ -1110,9 +1130,13 @@ public class TinkarServiceImpl implements TinkarService {
     private String getDescriptionForNid(long nid, ViewCalculatorWithCache calc) {
         // First try the provided calculator's language coordinate — this works on a full DB
         // where patterns have field definitions and returns the dialect-preferred description.
+        // Its description types are tried in its order of preference, so a coordinate preferring
+        // the fully qualified name answers it; then the regular name and the fully qualified name.
         try {
-            String desc = calc.languageCalculator().getRegularDescriptionText(nid)
-                    .or(() -> calc.languageCalculator().getFullyQualifiedNameText(nid))
+            var lc = calc.languageCalculator();
+            String desc = preferredDescriptionText(lc, nid)
+                    .or(() -> lc.getRegularDescriptionText(nid))
+                    .or(() -> lc.getFullyQualifiedNameText(nid))
                     .orElse(null);
             if (desc != null) return desc;
         } catch (Exception e) {
@@ -2585,10 +2609,6 @@ public class TinkarServiceImpl implements TinkarService {
                     .getRegularDescriptionText(descendantNid)
                     .orElse("Unknown concept");
 
-            // Create a new semantic using STATED_NAVIGATION_PATTERN
-            // Field 0: Component ID Set for relationship destinations (parents)
-            // Field 1: Component ID Set for relationship origins (this would be for reverse lookup)
-            UUID semanticUuid = UUID.randomUUID();
             long currentTime = System.currentTimeMillis();
 
             Transaction transaction = Transaction.make("Add descendant " + descendantDescription + " to parent");
@@ -2602,25 +2622,21 @@ public class TinkarServiceImpl implements TinkarService {
                         KernelConcept.DEVELOPMENT_PATH.nid()
                 );
 
-                // Build the semantic record with STATED_NAVIGATION_PATTERN
-                // The descendant concept references the parent as its destination (IS-A relationship)
-                LongIdSet destinationSet = LongIds.set.of(parentNid);
-                LongIdSet originSet = LongIds.set.empty();
-
-                SemanticRecord semanticRecord = SemanticRecord.build(
-                        semanticUuid,
-                        KernelPattern.STATED_NAVIGATION_PATTERN.nid(),
-                        descendantNid,  // The semantic is attached to the descendant concept
-                        stamp.versions().get(0),
-                        Lists.immutable.of(destinationSet, originSet)
-                );
-
-                EntityService.get().putEntity(semanticRecord);
-                transaction.addComponent(semanticRecord);
+                // As createAndAddDescendant and removeDescendant: the parent's inferred navigation
+                // lists the descendant among its children. (A navigation semantic of the child's
+                // own, as written before, is one the navigation calculator ignores, since its
+                // UUID is not the one it expects, and its first field lists children, not parents.)
+                addChildToNavigation(parentNid, descendantNid, stamp, transaction);
                 transaction.commit();
 
-                log.info("Created navigation semantic {} making {} a descendant of {}",
-                        semanticUuid, descendantConceptId, parentConceptId);
+                log.info("Made {} a descendant of {}", descendantConceptId, parentConceptId);
+
+                dev.ikm.tinkar.common.service.CachingService.clearAll();
+                try {
+                    saveDataStore();
+                } catch (Exception saveEx) {
+                    log.error("Failed to save changes after adding descendant: {}", saveEx.getMessage(), saveEx);
+                }
 
                 return DescendantOperationResponse.success(
                         parentConceptId,
@@ -2699,53 +2715,9 @@ public class TinkarServiceImpl implements TinkarService {
                 EntityService.get().putEntity(fqnSemantic);
                 transaction.addComponent(fqnSemantic);
 
-                // Update the parent's navigation semantic to include the new child
-                // The semantic is attached to the PARENT with CHILDREN in the destination field
-                // This allows NavigationCalculator.childrenOf(parent) to find all children
-
-                // Find existing navigation semantic for the parent
-                Optional<SemanticEntity<SemanticEntityVersion>> parentNavSemantic = EntityService.get()
-                        .semanticsForComponentOfPattern(parentNid, KernelPattern.INFERRED_NAVIGATION_PATTERN.nid())
-                        .findFirst();
-
-                LongIdSet destinationSet;
-                LongIdSet originSet;
-                PublicId navSemanticId;
-
-                if (parentNavSemantic.isPresent()) {
-                    // Parent already has a navigation semantic - update it by adding the new child
-                    SemanticEntity<SemanticEntityVersion> existingSemantic = parentNavSemantic.get();
-                    navSemanticId = existingSemantic.publicId();
-
-                    // Get the existing field values
-                    SemanticEntityVersion latestVersion = existingSemantic.versions().get(
-                            existingSemantic.versions().size() - 1);
-                    LongIdSet existingDestination = (LongIdSet) latestVersion.fieldValues().get(0);
-                    LongIdSet existingOrigin = (LongIdSet) latestVersion.fieldValues().get(1);
-
-                    // Add the new child to the destination set
-                    MutableLongSet mutableDest = LongSets.mutable.of(existingDestination.toArray());
-                    mutableDest.add(newConceptNid);
-                    destinationSet = LongIds.set.of(mutableDest.toArray());
-                    originSet = existingOrigin;
-                } else {
-                    // Parent doesn't have a navigation semantic yet - create a new one
-                    navSemanticId = PublicIds.of(dev.ikm.tinkar.common.util.uuid.UuidT5Generator.singleSemanticUuid(
-                            EntityHandle.get(KernelPattern.INFERRED_NAVIGATION_PATTERN.nid()).expectPattern(),
-                            EntityHandle.get(parentNid).expectEntity()));
-                    destinationSet = LongIds.set.of(newConceptNid);
-                    originSet = LongIds.set.empty();
-                }
-
-                SemanticRecord navSemantic = navigationSemantic(
-                        navSemanticId,
-                        parentNid,  // Attached to PARENT, not child
-                        stamp.versions().get(0),
-                        Lists.immutable.of(destinationSet, originSet)
-                );
-
-                EntityService.get().putEntity(navSemantic);
-                transaction.addComponent(navSemantic);
+                // The parent's inferred navigation lists the new child, so
+                // NavigationCalculator.childrenOf(parent) finds it.
+                addChildToNavigation(parentNid, newConceptNid, stamp, transaction);
 
                 transaction.commit();
 
@@ -2925,6 +2897,48 @@ public class TinkarServiceImpl implements TinkarService {
                     descendantConceptId, parentConceptId, e.getMessage(), e);
             return DescendantOperationResponse.error(parentConceptId, descendantConceptId, e.getMessage());
         }
+    }
+
+    /**
+     * Writes a version of the parent's inferred navigation semantic with {@code childNid} among its
+     * children (the destination set), creating the semantic, with the UUID the navigation
+     * calculator expects, when the parent has none.
+     *
+     * @param parentNid   the parent concept
+     * @param childNid    the concept to list as its child
+     * @param stamp       the transaction's stamp
+     * @param transaction the transaction the semantic is added to
+     */
+    private static void addChildToNavigation(long parentNid, long childNid, StampEntity<?> stamp,
+                                             Transaction transaction) {
+        Optional<SemanticEntity<SemanticEntityVersion>> parentNavSemantic = EntityService.get()
+                .semanticsForComponentOfPattern(parentNid, KernelPattern.INFERRED_NAVIGATION_PATTERN.nid())
+                .findFirst();
+
+        LongIdSet destinationSet;
+        LongIdSet originSet;
+        PublicId navSemanticId;
+        if (parentNavSemantic.isPresent()) {
+            SemanticEntity<SemanticEntityVersion> existingSemantic = parentNavSemantic.get();
+            navSemanticId = existingSemantic.publicId();
+            SemanticEntityVersion latestVersion = existingSemantic.versions().get(
+                    existingSemantic.versions().size() - 1);
+            MutableLongSet mutableDest = LongSets.mutable.of(((LongIdSet) latestVersion.fieldValues().get(0)).toArray());
+            mutableDest.add(childNid);
+            destinationSet = LongIds.set.of(mutableDest.toArray());
+            originSet = (LongIdSet) latestVersion.fieldValues().get(1);
+        } else {
+            navSemanticId = PublicIds.of(dev.ikm.tinkar.common.util.uuid.UuidT5Generator.singleSemanticUuid(
+                    EntityHandle.get(KernelPattern.INFERRED_NAVIGATION_PATTERN.nid()).expectPattern(),
+                    EntityHandle.get(parentNid).expectEntity()));
+            destinationSet = LongIds.set.of(childNid);
+            originSet = LongIds.set.empty();
+        }
+
+        SemanticRecord navSemantic = navigationSemantic(navSemanticId, parentNid, stamp.versions().get(0),
+                Lists.immutable.of(destinationSet, originSet));
+        EntityService.get().putEntity(navSemantic);
+        transaction.addComponent(navSemantic);
     }
 
     /**

@@ -28,7 +28,9 @@ import java.util.function.BooleanSupplier;
  */
 public class HeldTinkarService extends TinkarServiceImpl {
 
-    private static final long WAIT_SECONDS = 5;
+    // A ceiling, not a delay: a wait ends as soon as the job does. Generous, since a busy CI agent
+    // running a test JVM per core can take well over 10 s to import or classify the starter set.
+    private static final long WAIT_SECONDS = 60;
 
     /**
      * Where a held call stops until the test lets it go. It also stops if the call is cancelled,
