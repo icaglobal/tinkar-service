@@ -5,6 +5,7 @@ import dev.ikm.tinkar.service.HeldTinkarService;
 import dev.ikm.tinkar.service.RecordingServerCall;
 import dev.ikm.tinkar.service.RecordingStreamObserver;
 import dev.ikm.tinkar.service.StarterSetStore;
+import dev.ikm.tinkar.terms.KernelPattern;
 import dev.ikm.tinkar.service.proto.CancelJobRequest;
 import dev.ikm.tinkar.service.proto.CancelJobResponse;
 import dev.ikm.tinkar.service.proto.CancelReasonerRequest;
@@ -176,6 +177,49 @@ class AdminGrpcControllerTest {
         assertThat(jobs.list()).isEmpty();
     }
 
+    @Test
+    void exportEntities_temporal_exportsTheRangeAsked() throws Exception {
+        JobResult result = export(ExportEntitiesRequest.newBuilder().setExportType(ExportType.TEMPORAL)
+                .setFromEpochMillis(0).setToEpochMillis(System.currentTimeMillis()).build());
+
+        assertThat(result.getSuccess()).as(result.getErrorMessage()).isTrue();
+        assertThat(result.getFileName()).startsWith("tinkar-export-TEMPORAL-");
+    }
+
+    @Test
+    void exportEntities_membership_exportsTheTagsAsked_ignoringEmptyOnes() throws Exception {
+        JobResult result = export(ExportEntitiesRequest.newBuilder().setExportType(ExportType.MEMBERSHIP)
+                .addMembershipTags(dev.ikm.tinkar.schema.PublicId.newBuilder()
+                        .addUuids(StarterSetStore.uuidOf(KernelPattern.DESCRIPTION_PATTERN)))
+                .addMembershipTags(dev.ikm.tinkar.schema.PublicId.getDefaultInstance())
+                .build());
+
+        assertThat(result.getSuccess()).as(result.getErrorMessage()).isTrue();
+        assertThat(result.getFileName()).startsWith("tinkar-export-MEMBERSHIP-");
+    }
+
+    @Test
+    void exportEntities_overACall_sendsTheFile_andACancelBeforeTheEnd_leavesTheJobRunning() throws Exception {
+        RecordingServerCall<JobEvent> call = new RecordingServerCall<>();
+        controller.exportEntities(ExportEntitiesRequest.newBuilder().setExportType(ExportType.FULL).build(), call);
+        assertThat(call.recorded().awaitEnd(WAIT_SECONDS)).isTrue();
+        assertThat(call.recorded().messages()).anyMatch(JobEvent::hasFileChunk);
+        assertThat(call.recorded().messages().getLast().getResult().getSuccess()).isTrue();
+
+        HeldTinkarService.Hold hold = service.holdNextExport();
+        RecordingServerCall<JobEvent> leaving = new RecordingServerCall<>();
+        controller.exportEntities(ExportEntitiesRequest.newBuilder().setExportType(ExportType.FULL).build(), leaving);
+        assertThat(hold.awaitReached()).isTrue();
+        leaving.clientCancels();
+        hold.release();
+
+        RecordingStreamObserver<JobEvent> watching = new RecordingStreamObserver<>();
+        controller.watchJob(WatchJobRequest.newBuilder().setJobId(jobs.list().getLast().id()).build(), watching);
+        assertThat(watching.awaitEnd(WAIT_SECONDS)).isTrue();
+        assertThat(watching.messages().getLast().getResult().getSuccess()).as("the job ran to its end").isTrue();
+        assertThat(leaving.recorded().completed()).as("nothing more was sent to the call that left").isFalse();
+    }
+
     // ── cancelJob and watchJob ───────────────────────────────────────────────
 
     @Test
@@ -198,6 +242,28 @@ class AdminGrpcControllerTest {
         RecordingStreamObserver<CancelJobResponse> unknown = new RecordingStreamObserver<>();
         controller.cancelJob(CancelJobRequest.newBuilder().setJobId("no-such-job").build(), unknown);
         assertThat(Status.fromThrowable(unknown.error()).getCode()).isEqualTo(Status.Code.NOT_FOUND);
+    }
+
+    @Test
+    void cancelJob_stopsARunningExport_andRefusesAFinishedOne() throws Exception {
+        HeldTinkarService.Hold hold = service.holdNextExport();
+        RecordingStreamObserver<JobEvent> events = new RecordingStreamObserver<>();
+        controller.exportEntities(ExportEntitiesRequest.newBuilder().setExportType(ExportType.FULL).build(), events);
+        assertThat(hold.awaitReached()).isTrue();
+        String jobId = jobs.list().getLast().id();
+
+        RecordingStreamObserver<CancelJobResponse> cancelled = new RecordingStreamObserver<>();
+        controller.cancelJob(CancelJobRequest.newBuilder().setJobId(jobId).build(), cancelled);
+        hold.release();
+
+        assertThat(cancelled.completed()).as("cancelled: %s", cancelled.error()).isTrue();
+        assertThat(events.awaitEnd(WAIT_SECONDS)).isTrue();
+        assertThat(events.messages().getLast().getResult().getSuccess()).isFalse();
+
+        RecordingStreamObserver<CancelJobResponse> again = new RecordingStreamObserver<>();
+        controller.cancelJob(CancelJobRequest.newBuilder().setJobId(jobId).build(), again);
+        assertThat(Status.fromThrowable(again.error()).getCode()).isEqualTo(Status.Code.FAILED_PRECONDITION);
+        assertThat(Status.fromThrowable(again.error()).getDescription()).contains("already finished");
     }
 
     @Test
@@ -337,6 +403,15 @@ class AdminGrpcControllerTest {
     }
 
     /** Waits for the current run to end, whether or not anything is watching it. */
+    /** Exports, and the result the call ends with. */
+    private JobResult export(ExportEntitiesRequest request) throws InterruptedException {
+        RecordingStreamObserver<JobEvent> events = new RecordingStreamObserver<>();
+        controller.exportEntities(request, events);
+        assertThat(events.awaitEnd(WAIT_SECONDS)).isTrue();
+        assertThat(events.completed()).as("completed: %s", events.error()).isTrue();
+        return events.messages().getLast().getResult();
+    }
+
     private ReasonerRunManager.Outcome awaitTheRun() throws Exception {
         CompletableFuture<ReasonerRunManager.Outcome> outcome = new CompletableFuture<>();
         reasonerRuns.watch(new ReasonerRunManager.Watcher() {

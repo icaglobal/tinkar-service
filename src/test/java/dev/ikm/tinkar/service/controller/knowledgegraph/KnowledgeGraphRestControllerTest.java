@@ -179,6 +179,26 @@ class KnowledgeGraphRestControllerTest {
     }
 
     @Test
+    void removeDescendant_aConceptThatIsNotAChildOfIt_isRefused() {
+        DescendantOperationResponse removed = ok(controller.removeDescendant(MODEL_CONCEPT, ROOT));
+
+        assertThat(removed.success()).isFalse();
+        assertThat(removed.errorMessage()).contains("No navigation relationship");
+    }
+
+    @Test
+    void removeDescendant_fromAConceptWithNoChildren_isRefused() {
+        DescendantOperationResponse created = ok(controller.createAndAddDescendant(MODEL_CONCEPT,
+                "A childless concept from KnowledgeGraphRestControllerTest"));
+        assertThat(created.success()).as(created.errorMessage()).isTrue();
+
+        DescendantOperationResponse removed = ok(controller.removeDescendant(created.descendantConceptId(), MODEL_CONCEPT));
+
+        assertThat(removed.success()).isFalse();
+        assertThat(removed.errorMessage()).contains("No navigation relationship");
+    }
+
+    @Test
     void saveChanges_savesTheStore() {
         assertThat(ok(controller.saveChanges())).containsIgnoringCase("saved successfully");
     }

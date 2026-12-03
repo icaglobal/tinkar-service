@@ -1,10 +1,15 @@
 package dev.ikm.tinkar.service.service.impl;
 
 import dev.ikm.tinkar.common.id.PublicId;
+import dev.ikm.tinkar.common.id.PublicIds;
 import dev.ikm.tinkar.common.service.PrimitiveData;
+import dev.ikm.tinkar.coordinate.Calculators;
+import dev.ikm.tinkar.entity.EntityService;
+import dev.ikm.tinkar.entity.SemanticEntityVersion;
 import dev.ikm.tinkar.service.StarterSetStore;
 import dev.ikm.tinkar.service.service.UnknownComponentException;
 import dev.ikm.tinkar.terms.KernelConcept;
+import dev.ikm.tinkar.terms.KernelPattern;
 import network.ike.foundation.ike.bindings.IkeConcept;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -17,6 +22,7 @@ import org.junit.jupiter.api.TestMethodOrder;
 import java.io.IOException;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static dev.ikm.tinkar.service.StarterSetStore.uuidOf;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -130,6 +136,44 @@ class TinkarPrimitiveImplTest {
         assertThat(primitive.getAllowedResultsFromResultConformance(MODEL_CONCEPT)).isEmpty();
     }
 
+    // ── memberOf ─────────────────────────────────────────────────────────────
+
+    @Test
+    void memberOf_aPattern_answersTheComponentsItsSemanticsAreAbout() {
+        List<PublicId> members = primitive.memberOf(KernelPattern.DESCRIPTION_PATTERN.publicId());
+
+        assertThat(uuids(members)).contains(uuidOf(MODEL_CONCEPT), uuidOf(KernelConcept.SOLOR_MODULE));
+    }
+
+    @Test
+    void memberOf_aConcept_hasNone() {
+        assertThat(primitive.memberOf(MODEL_CONCEPT)).isEmpty();
+    }
+
+    @Test
+    void memberOf_aComponentTheKnowledgeBaseDoesNotHold_hasNone() {
+        assertThat(primitive.memberOf(PublicIds.of(UUID.randomUUID()))).isEmpty();
+    }
+
+    // ── getPublicIdForDevice ─────────────────────────────────────────────────
+
+    @Test
+    void getPublicIdForDevice_anIdentifierValue_answersTheComponentItIdentifies() {
+        SemanticEntityVersion identifier = anIdentifier();
+        String value = Calculators.View.Default().latestPatternEntityVersion(KernelPattern.IDENTIFIER_PATTERN).get()
+                .getFieldWithMeaning(KernelConcept.IDENTIFIER_VALUE, identifier);
+
+        PublicId found = primitive.getPublicIdForDevice(value);
+
+        assertThat(found).isNotNull();
+        assertThat(uuidOf(found)).isEqualTo(uuidOf(identifier.referencedComponent().publicId()));
+    }
+
+    @Test
+    void getPublicIdForDevice_aValueNothingIsIdentifiedBy_isNull() {
+        assertThat(primitive.getPublicIdForDevice("no device is identified by this " + UUID.randomUUID())).isNull();
+    }
+
     // ── close ────────────────────────────────────────────────────────────────
 
     /** Last: it stops the store the other tests read. */
@@ -143,6 +187,18 @@ class TinkarPrimitiveImplTest {
 
         primitive.close();
         assertThat(PrimitiveData.running()).isFalse();
+    }
+
+    /** The latest version of an identifier semantic in the starter set: the first the store lists. */
+    private static SemanticEntityVersion anIdentifier() {
+        AtomicReference<SemanticEntityVersion> first = new AtomicReference<>();
+        EntityService.get().forEachSemanticOfPattern(KernelPattern.IDENTIFIER_PATTERN.nid(), semantic -> {
+            if (first.get() == null) {
+                Calculators.View.Default().latest(semantic).ifPresent(first::set);
+            }
+        });
+        assertThat(first.get()).as("an identifier semantic in the starter set").isNotNull();
+        return first.get();
     }
 
     private static List<String> uuids(List<PublicId> publicIds) {

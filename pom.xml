@@ -554,6 +554,19 @@
                 </configuration>
             </plugin>
             <plugin>
+                <!-- Coverage counts the code written here, not the classes protoc generates from
+                     the service's .proto files (dev.ikm.tinkar.service.proto): about 23,000 lines,
+                     five times the rest, whose coverage moves with which generated accessors a test
+                     happens to call. -->
+                <groupId>org.jacoco</groupId>
+                <artifactId>jacoco-maven-plugin</artifactId>
+                <configuration>
+                    <excludes>
+                        <exclude>dev/ikm/tinkar/service/proto/**</exclude>
+                    </excludes>
+                </configuration>
+            </plugin>
+            <plugin>
                 <groupId>com.github.spotbugs</groupId>
                 <artifactId>spotbugs-maven-plugin</artifactId>
                 <version>4.9.8.3</version>

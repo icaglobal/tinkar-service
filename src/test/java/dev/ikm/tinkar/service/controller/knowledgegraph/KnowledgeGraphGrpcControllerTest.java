@@ -11,6 +11,8 @@ import dev.ikm.tinkar.service.proto.ListLanguageCoordinatesRequest;
 import dev.ikm.tinkar.service.proto.ListLanguageCoordinatesResponse;
 import dev.ikm.tinkar.service.proto.ListNavigationCoordinatesRequest;
 import dev.ikm.tinkar.service.proto.ListNavigationCoordinatesResponse;
+import dev.ikm.tinkar.service.proto.ListPatternMembersRequest;
+import dev.ikm.tinkar.service.proto.ListPatternMembersResponse;
 import dev.ikm.tinkar.service.proto.ListPatternsRequest;
 import dev.ikm.tinkar.service.proto.ListPatternsResponse;
 import dev.ikm.tinkar.service.proto.ListStampCoordinatesRequest;
@@ -33,6 +35,7 @@ import dev.ikm.tinkar.service.proto.TinkarSemanticInfoResponse;
 import dev.ikm.tinkar.service.service.CoordinateStoreService;
 import dev.ikm.tinkar.service.util.ProtoConversionUtils;
 import dev.ikm.tinkar.terms.KernelConcept;
+import dev.ikm.tinkar.terms.KernelPattern;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import network.ike.foundation.ike.bindings.IkeConcept;
@@ -153,6 +156,36 @@ class KnowledgeGraphGrpcControllerTest {
 
         assertThat(response.getSuccess()).as(response.getErrorMessage()).isTrue();
         assertThat(response.getPatternCount()).isPositive();
+    }
+
+    @Test
+    void listPatternMembers_sendsAPageOfTheMembers_andSaysThereAreMore() {
+        ListPatternMembersResponse response = call(controller::listPatternMembers, ListPatternMembersRequest.newBuilder()
+                .setPatternId(wire(uuidOf(KernelPattern.DESCRIPTION_PATTERN)))
+                .setLimit(3)
+                .build());
+
+        assertThat(response.getSuccess()).as(response.getErrorMessage()).isTrue();
+        assertThat(response.getMemberIdsList()).hasSize(3);
+        assertThat(response.getHasMore()).isTrue();
+        assertThat(response.getTotalCount()).isGreaterThan(3);
+    }
+
+    @Test
+    void listPatternMembers_aReferencedComponent_sendsOnlyTheMembersAboutIt() {
+        ListPatternMembersResponse response = call(controller::listPatternMembers, ListPatternMembersRequest.newBuilder()
+                .setPatternId(wire(uuidOf(KernelPattern.DESCRIPTION_PATTERN)))
+                .setReferencedComponentId(wire(SOLOR_MODULE))
+                .build());
+
+        assertThat(response.getSuccess()).as(response.getErrorMessage()).isTrue();
+        assertThat(response.getMemberIdsList()).isNotEmpty();
+        assertThat(response.getEntitiesList())
+                .filteredOn(entity -> entity.hasSemanticChronology()
+                        && entity.getSemanticChronology().getPatternForSemanticPublicId()
+                                .equals(wire(uuidOf(KernelPattern.DESCRIPTION_PATTERN))))
+                .allSatisfy(entity -> assertThat(entity.getSemanticChronology().getReferencedComponentPublicId())
+                        .isEqualTo(wire(SOLOR_MODULE)));
     }
 
     // ── saved coordinates ────────────────────────────────────────────────────
