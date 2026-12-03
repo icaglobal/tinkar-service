@@ -15,6 +15,12 @@ import dev.ikm.tinkar.coordinate.navigation.NavigationCoordinateRecord;
 import dev.ikm.tinkar.coordinate.stamp.StampCoordinateRecord;
 import dev.ikm.tinkar.entity.ConceptRecord;
 import dev.ikm.tinkar.entity.EntityService;
+import dev.ikm.tinkar.entity.FieldDefinitionRecord;
+import dev.ikm.tinkar.entity.PatternRecord;
+import dev.ikm.tinkar.entity.PatternRecordBuilder;
+import dev.ikm.tinkar.entity.PatternVersionRecord;
+import dev.ikm.tinkar.entity.PublicIdentifierRecord;
+import dev.ikm.tinkar.entity.RecordListBuilder;
 import dev.ikm.tinkar.entity.SemanticEntity;
 import dev.ikm.tinkar.entity.SemanticEntityVersion;
 import dev.ikm.tinkar.entity.SemanticRecord;
@@ -35,15 +41,12 @@ import java.util.UUID;
 /**
  * Manages saved coordinate configurations as first-class Tinkar entities in the loaded dataset.
  *
- * <p>Each saved coordinate consists of two entities written in one transaction:
- * <ol>
- *   <li>A {@code ConceptRecord} whose UUID is derived deterministically from the coordinate's
- *       content — identical settings always produce the same UUID (idempotent saves).</li>
- *   <li>A {@code SemanticRecord} attached to that concept using a <em>type-specific</em> pattern
- *       ({@link #STAMP_COORDINATE_PATTERN_UUID}, {@link #NAVIGATION_COORDINATE_PATTERN_UUID}, or
- *       {@link #LANGUAGE_COORDINATE_PATTERN_UUID}), with a single field: JSON-serialized coordinate
- *       settings.</li>
- * </ol>
+ * <p>Each saved coordinate is one {@code SemanticRecord}, written in its own transaction, in a
+ * <em>type-specific</em> pattern ({@link #STAMP_COORDINATE_PATTERN_UUID},
+ * {@link #NAVIGATION_COORDINATE_PATTERN_UUID} or {@link #LANGUAGE_COORDINATE_PATTERN_UUID}), about
+ * its type's registry concept, with two string fields: the coordinate's id, derived from its
+ * content so identical settings give the same id (saving again answers the one saved), and its
+ * settings as JSON. Each registry concept and pattern is written the first time it is needed.
  *
  * <p>Coordinates are stored in RocksDB and survive server restarts.
  * Listing uses {@code EntityService.get().forEachSemanticForComponent(registryNid, ...)}
@@ -73,11 +76,28 @@ public class CoordinateStoreService {
     static final UUID LANGUAGE_COORDINATE_REGISTRY_UUID =
             UUID.fromString("f2821ad0-e3eb-45b8-9ad5-7d81c87714bc");
 
+    /**
+     * Pattern UUIDs — one per coordinate type. A semantic's pattern must be a pattern: the store
+     * refuses a semantic whose pattern is a concept ("Expected PatternEntity but was ConceptRecord").
+     */
+    static final UUID STAMP_COORDINATE_PATTERN_UUID =
+            UUID.fromString("097f57c6-a978-4e37-9506-de69f7ddcd04");
+
+    static final UUID NAVIGATION_COORDINATE_PATTERN_UUID =
+            UUID.fromString("5f0a4856-7151-4fd0-b853-28c6ba5b1510");
+
+    static final UUID LANGUAGE_COORDINATE_PATTERN_UUID =
+            UUID.fromString("2d2d4a54-34d7-483e-bd48-720b10332ecd");
+
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     private volatile long stampRegistryNid = -1;
     private volatile long navigationRegistryNid = -1;
     private volatile long languageRegistryNid = -1;
+
+    private volatile long stampPatternNid = -1;
+    private volatile long navigationPatternNid = -1;
+    private volatile long languagePatternNid = -1;
 
     // ────────────────────────────────────────────────────────────────────────
     // Stamp coordinate
@@ -90,6 +110,7 @@ public class CoordinateStoreService {
         StampCoordinateRecord record = CoordinateFactory.buildStampCoordinate(dto);
         UUID coordinateUuid = record.getStampFilterUuid();
         long registryNid = stampRegistryNid();
+        long patternNid = stampPatternNid();
 
         Optional<SavedStampCoordinateResponse> existing = findStampById(coordinateUuid.toString());
         if (existing.isPresent()) {
@@ -115,7 +136,7 @@ public class CoordinateStoreService {
 
             SemanticRecord semantic = SemanticRecord.build(
                     UUID.randomUUID(),
-                    registryNid,
+                    patternNid,
                     registryNid,
                     stamp.versions().get(0),
                     Lists.immutable.of(coordinateUuid.toString(), settingsJson));
@@ -162,6 +183,7 @@ public class CoordinateStoreService {
         NavigationCoordinateRecord record = CoordinateFactory.buildNavigationCoordinate(dto);
         UUID coordinateUuid = record.getNavigationCoordinateUuid();
         long registryNid = navigationRegistryNid();
+        long patternNid = navigationPatternNid();
 
         Optional<SavedNavigationCoordinateResponse> existing = findNavigationById(coordinateUuid.toString());
         if (existing.isPresent()) {
@@ -187,7 +209,7 @@ public class CoordinateStoreService {
 
             SemanticRecord semantic = SemanticRecord.build(
                     UUID.randomUUID(),
-                    registryNid,
+                    patternNid,
                     registryNid,
                     stamp.versions().get(0),
                     Lists.immutable.of(coordinateUuid.toString(), settingsJson));
@@ -234,6 +256,7 @@ public class CoordinateStoreService {
         LanguageCoordinateRecord record = CoordinateFactory.buildLanguageCoordinate(dto);
         UUID coordinateUuid = record.getLanguageCoordinateUuid();
         long registryNid = languageRegistryNid();
+        long patternNid = languagePatternNid();
 
         Optional<SavedLanguageCoordinateResponse> existing = findLanguageById(coordinateUuid.toString());
         if (existing.isPresent()) {
@@ -259,7 +282,7 @@ public class CoordinateStoreService {
 
             SemanticRecord semantic = SemanticRecord.build(
                     UUID.randomUUID(),
-                    registryNid,
+                    patternNid,
                     registryNid,
                     stamp.versions().get(0),
                     Lists.immutable.of(coordinateUuid.toString(), settingsJson));
@@ -323,6 +346,82 @@ public class CoordinateStoreService {
             languageRegistryNid = resolveOrCreateRegistryConcept(LANGUAGE_COORDINATE_REGISTRY_UUID, "LANGUAGE_COORDINATE_REGISTRY");
         }
         return languageRegistryNid;
+    }
+
+    private long stampPatternNid() {
+        if (stampPatternNid != -1) return stampPatternNid;
+        synchronized (this) {
+            if (stampPatternNid != -1) return stampPatternNid;
+            stampPatternNid = resolveOrCreatePattern(STAMP_COORDINATE_PATTERN_UUID, stampRegistryNid(),
+                    "STAMP_COORDINATE_PATTERN");
+        }
+        return stampPatternNid;
+    }
+
+    private long navigationPatternNid() {
+        if (navigationPatternNid != -1) return navigationPatternNid;
+        synchronized (this) {
+            if (navigationPatternNid != -1) return navigationPatternNid;
+            navigationPatternNid = resolveOrCreatePattern(NAVIGATION_COORDINATE_PATTERN_UUID, navigationRegistryNid(),
+                    "NAVIGATION_COORDINATE_PATTERN");
+        }
+        return navigationPatternNid;
+    }
+
+    private long languagePatternNid() {
+        if (languagePatternNid != -1) return languagePatternNid;
+        synchronized (this) {
+            if (languagePatternNid != -1) return languagePatternNid;
+            languagePatternNid = resolveOrCreatePattern(LANGUAGE_COORDINATE_PATTERN_UUID, languageRegistryNid(),
+                    "LANGUAGE_COORDINATE_PATTERN");
+        }
+        return languagePatternNid;
+    }
+
+    /**
+     * Returns the NID for {@code patternUuid}, creating the pattern if absent: meaning and purpose
+     * its type's registry concept, and two string fields, the coordinate's id (an identifier value)
+     * and its settings as JSON (meaning and purpose the registry concept).
+     */
+    private long resolveOrCreatePattern(UUID patternUuid, long registryNid, String label) {
+        PublicId patternId = PublicIds.of(patternUuid);
+        try {
+            return EntityService.get().nidForPublicId(patternId);
+        } catch (IllegalStateException e) {
+            // UUID not yet in DB — first use; create the pattern.
+        }
+        Transaction tx = Transaction.make("Init " + label);
+        try {
+            StampEntity<?> stamp = tx.getStamp(
+                    State.ACTIVE, System.currentTimeMillis(),
+                    KernelConcept.USER.nid(),
+                    KernelConcept.SOLOR_OVERLAY_MODULE.nid(),
+                    KernelConcept.DEVELOPMENT_PATH.nid());
+            long patternNid = EntityService.get().nidForPattern(patternId);
+            PublicIdentifierRecord identifier = PublicIdentifierRecord.make(patternId);
+            RecordListBuilder<PatternVersionRecord> versions = RecordListBuilder.make();
+            PatternRecord pattern = PatternRecordBuilder.builder()
+                    .leastSignificantBits(identifier.leastSignificantBits())
+                    .mostSignificantBits(identifier.mostSignificantBits())
+                    .additionalUuidLongs(identifier.additionalUuidLongs())
+                    .nid(patternNid)
+                    .versions(versions)
+                    .build();
+            long string = KernelConcept.STRING.nid();
+            long identifierValue = KernelConcept.IDENTIFIER_VALUE.nid();
+            versions.addAndBuild(new PatternVersionRecord(pattern, stamp.nid(), registryNid, registryNid,
+                    Lists.immutable.of(
+                            new FieldDefinitionRecord(string, identifierValue, identifierValue, stamp.nid(), patternNid, 0),
+                            new FieldDefinitionRecord(string, registryNid, registryNid, stamp.nid(), patternNid, 1))));
+            EntityService.get().putEntity(pattern);
+            tx.addComponent(pattern);
+            tx.commit();
+            log.debug("Created {} (nid={})", label, patternNid);
+            return patternNid;
+        } catch (Exception e) {
+            tx.cancel();
+            throw new RuntimeException("Failed to initialize " + label, e);
+        }
     }
 
     /**

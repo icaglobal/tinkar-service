@@ -30,6 +30,10 @@
         <maven.compiler.release>${java.version}</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
 
+        <!-- Test JVMs run side by side, one per core by default. A shared CI agent can run fewer:
+             -Dtinkar-service.test.forks=2 (or 1, one at a time). -->
+        <tinkar-service.test.forks>1C</tinkar-service.test.forks>
+
         <!-- External library versions -->
         <spring-boot.version>4.0.1</spring-boot.version>
         <grpc.version>1.78.0</grpc.version>
@@ -530,8 +534,8 @@
                     <!-- A test class needs a JVM of its own (ike-parent: reuseForks false), since the
                          store cannot start again in a JVM where it has stopped. Each class keeps its
                          store in its own temporary directory, so the classes run side by side: one
-                         JVM per core instead of ike-parent's one at a time. -->
-                    <forkCount>1C</forkCount>
+                         JVM per core instead of ike-parent's one at a time (tinkar-service.test.forks). -->
+                    <forkCount>${tinkar-service.test.forks}</forkCount>
                     <!-- Lucene 10.5.1 turns its Vector API code on only up to Java 26 and warns on 27.
                          The property raises that limit; the full suite passes with it. Drop it when
                          a Lucene release supports Java 27. -->

@@ -20,7 +20,6 @@ import dev.ikm.tinkar.terms.KernelConcept;
 import network.ike.foundation.ike.bindings.IkeConcept;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.springframework.http.HttpHeaders;
@@ -49,9 +48,6 @@ class KnowledgeGraphRestControllerTest {
     private static final String MODEL_CONCEPT = uuidOf(IkeConcept.MODEL_CONCEPT);
     private static final String SOLOR_MODULE = uuidOf(KernelConcept.SOLOR_MODULE);
     private static final String ROOT = uuidOf(KernelConcept.ROOT_VERTEX);
-
-    private static final String SAVING_FAILS = "CoordinateStoreService writes a saved coordinate as a semantic whose "
-            + "pattern is its registry concept, which tinkar-core refuses: Expected PatternEntity but was ConceptRecord";
 
     private StarterSetStore store;
     private KnowledgeGraphRestController controller;
@@ -166,8 +162,6 @@ class KnowledgeGraphRestControllerTest {
     }
 
     @Test
-    @Disabled("TinkarServiceImpl.addDescendant writes a stated navigation semantic on the child naming the parent, "
-            + "but not the parent's, so the parent's children, stated or inferred, never include it")
     void aNewConcept_canBeAddedUnderASecondParent_andRemovedFromIt() {
         DescendantOperationResponse created = ok(controller.createAndAddDescendant(MODEL_CONCEPT,
                 "A child from KnowledgeGraphRestControllerTest"));
@@ -197,7 +191,6 @@ class KnowledgeGraphRestControllerTest {
     // ── saved coordinates ────────────────────────────────────────────────────
 
     @Test
-    @Disabled(SAVING_FAILS)
     void saveStampCoordinate_isCreatedAndListed() {
         ResponseEntity<SavedStampCoordinateResponse> response = controller.saveStampCoordinate(
                 new StampCoordinateDto("ACTIVE", null, uuidOf(KernelConcept.MASTER_PATH), null, null, null));
@@ -208,7 +201,6 @@ class KnowledgeGraphRestControllerTest {
     }
 
     @Test
-    @Disabled(SAVING_FAILS)
     void saveNavigationCoordinate_isCreatedAndListed() {
         ResponseEntity<SavedNavigationCoordinateResponse> response = controller.saveNavigationCoordinate(
                 new NavigationCoordinateDto(PremiseType.STATED));
@@ -219,7 +211,6 @@ class KnowledgeGraphRestControllerTest {
     }
 
     @Test
-    @Disabled(SAVING_FAILS)
     void getSemanticsWithCoordinate_answersUnderTheSavedLanguageCoordinate() {
         ResponseEntity<SavedLanguageCoordinateResponse> saved = controller.saveLanguageCoordinate(
                 new LanguageCoordinateDto(LanguagePreset.US_ENGLISH_FULLY_QUALIFIED_NAME));

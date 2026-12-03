@@ -38,7 +38,6 @@ import io.grpc.StatusRuntimeException;
 import network.ike.foundation.ike.bindings.IkeConcept;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 
@@ -90,8 +89,6 @@ class KnowledgeGraphGrpcControllerTest {
     }
 
     @Test
-    @Disabled("TinkarServiceImpl.getDescriptionForNid takes the regular name before the language coordinate's "
-            + "preferred description type, so a fully qualified name preset still answers the regular name")
     void inspectConcept_aLanguageOverride_namesTheConceptAsItAsks() {
         KnowledgeGraphConceptRequest request = concept(SOLOR_MODULE).toBuilder()
                 .setCoordinateOverride(CoordinateOverride.newBuilder()
@@ -161,8 +158,6 @@ class KnowledgeGraphGrpcControllerTest {
     // ── saved coordinates ────────────────────────────────────────────────────
 
     @Test
-    @Disabled("CoordinateStoreService writes a saved coordinate as a semantic whose pattern is its registry concept, "
-            + "which tinkar-core refuses: Expected PatternEntity but was ConceptRecord")
     void saveStampCoordinate_isListed_andSavingItAgainAnswersTheSameCoordinate() {
         SaveStampCoordinateRequest request = SaveStampCoordinateRequest.newBuilder()
                 .setSettings(StampCoordinateSettings.newBuilder()
@@ -184,8 +179,6 @@ class KnowledgeGraphGrpcControllerTest {
     }
 
     @Test
-    @Disabled("CoordinateStoreService writes a saved coordinate as a semantic whose pattern is its registry concept, "
-            + "which tinkar-core refuses: Expected PatternEntity but was ConceptRecord")
     void saveNavigationCoordinate_isListed() {
         SavedNavigationCoordinateResponse saved = call(controller::saveNavigationCoordinate,
                 SaveNavigationCoordinateRequest.newBuilder()
@@ -200,8 +193,6 @@ class KnowledgeGraphGrpcControllerTest {
     }
 
     @Test
-    @Disabled("CoordinateStoreService writes a saved coordinate as a semantic whose pattern is its registry concept, "
-            + "which tinkar-core refuses: Expected PatternEntity but was ConceptRecord")
     void saveLanguageCoordinate_isListed() {
         SavedLanguageCoordinateResponse saved = saveLanguage(ProtoLanguagePreset.GB_ENGLISH_PREFERRED_NAME);
         ListLanguageCoordinatesResponse listed = call(controller::listLanguageCoordinates,
@@ -213,8 +204,6 @@ class KnowledgeGraphGrpcControllerTest {
     }
 
     @Test
-    @Disabled("CoordinateStoreService writes a saved coordinate as a semantic whose pattern is its registry concept, "
-            + "which tinkar-core refuses: Expected PatternEntity but was ConceptRecord")
     void getSemanticsWithCoordinate_answersUnderTheSavedCoordinatesNamed() {
         SavedLanguageCoordinateResponse fullyQualified = saveLanguage(ProtoLanguagePreset.US_ENGLISH_FULLY_QUALIFIED_NAME);
 
