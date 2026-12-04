@@ -3,8 +3,11 @@ package dev.ikm.tinkar.service.provisioning;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.NodeList;
+import org.xml.sax.ErrorHandler;
 import org.xml.sax.InputSource;
+import org.xml.sax.SAXParseException;
 
+import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
 import java.io.File;
 import java.io.IOException;
@@ -128,9 +131,34 @@ public class MavenSnapshotArtifactResolver {
         try {
             DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
             factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
-            return factory.newDocumentBuilder().parse(new InputSource(new StringReader(response.body())));
+            DocumentBuilder builder = factory.newDocumentBuilder();
+            builder.setErrorHandler(new ThrowingErrorHandler());
+            return builder.parse(new InputSource(new StringReader(response.body())));
         } catch (Exception e) {
             throw new IOException("Failed to parse metadata XML from " + url, e);
+        }
+    }
+
+    /**
+     * Reports a parse error by throwing it and prints nothing. The parser's default handler
+     * prints "[Fatal Error] ..." on stderr before the parse throws; a reply that is not XML is
+     * already reported to the caller, with the URL, through the exception.
+     */
+    private static final class ThrowingErrorHandler implements ErrorHandler {
+
+        @Override
+        public void warning(SAXParseException exception) {
+            // A warning does not stop the parse, and nothing here acts on one.
+        }
+
+        @Override
+        public void error(SAXParseException exception) throws SAXParseException {
+            throw exception;
+        }
+
+        @Override
+        public void fatalError(SAXParseException exception) throws SAXParseException {
+            throw exception;
         }
     }
 

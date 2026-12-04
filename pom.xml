@@ -554,17 +554,35 @@
                 </configuration>
             </plugin>
             <plugin>
-                <!-- Coverage counts the code written here, not the classes protoc generates from
-                     the service's .proto files (dev.ikm.tinkar.service.proto): about 23,000 lines,
-                     five times the rest, whose coverage moves with which generated accessors a test
-                     happens to call. -->
+                <!-- This module's coverage report counts the code written here, not the classes
+                     protoc generates from the service's .proto files (dev.ikm.tinkar.service.proto):
+                     about 23,000 lines, five times the rest, whose coverage moves with which
+                     generated accessors a test happens to call.
+                     The exclusion is set on the two report executions and not on the plugin. Set on
+                     the plugin it reaches the agent too, which then records nothing for those
+                     classes. The working set's build report reads every module's classes whatever
+                     is set here, so it would count them as never run: in this module, and in
+                     komet-grpc-plugin, which generates the same classes from the same files. -->
                 <groupId>org.jacoco</groupId>
                 <artifactId>jacoco-maven-plugin</artifactId>
-                <configuration>
-                    <excludes>
-                        <exclude>dev/ikm/tinkar/service/proto/**</exclude>
-                    </excludes>
-                </configuration>
+                <executions>
+                    <execution>
+                        <id>jacoco-report</id>
+                        <configuration>
+                            <excludes>
+                                <exclude>dev/ikm/tinkar/service/proto/**</exclude>
+                            </excludes>
+                        </configuration>
+                    </execution>
+                    <execution>
+                        <id>jacoco-report-integration</id>
+                        <configuration>
+                            <excludes>
+                                <exclude>dev/ikm/tinkar/service/proto/**</exclude>
+                            </excludes>
+                        </configuration>
+                    </execution>
+                </executions>
             </plugin>
             <plugin>
                 <groupId>com.github.spotbugs</groupId>
