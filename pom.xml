@@ -209,12 +209,13 @@
                  tracks member root artifacts only; the rocks-kb.version property does. -->
             <version>${rocks-kb.version}</version>
         </dependency>
-        <!-- RocksDB platform-specific natives; classifier set by OS profile below -->
+        <!-- RocksDB with the natives of every platform (macOS arm64 and x86_64, Linux, Windows),
+             so the jar deployed to Nexus runs wherever it is downloaded, whatever machine built it.
+             The classified jars (osx, linux64, win64) carry one platform each. -->
         <dependency>
             <groupId>dev.ikm.jpms</groupId>
             <artifactId>rocksdbjni</artifactId>
             <version>10.4.2-r2</version>
-            <classifier>${rocksdbjni.classifier}</classifier>
         </dependency>
 
         <!-- Reasoner -->
@@ -293,55 +294,6 @@
     </dependencies>
 
     <profiles>
-        <!-- Selects the platform-specific RocksDB native jar classifier. -->
-        <profile>
-            <id>macos-arm</id>
-            <activation>
-                <os>
-                    <family>mac</family>
-                    <arch>aarch64</arch>
-                </os>
-            </activation>
-            <properties>
-                <rocksdbjni.classifier>osx</rocksdbjni.classifier>
-            </properties>
-        </profile>
-        <profile>
-            <id>macos-x86</id>
-            <activation>
-                <os>
-                    <family>mac</family>
-                    <arch>x86_64</arch>
-                </os>
-            </activation>
-            <properties>
-                <rocksdbjni.classifier>osx</rocksdbjni.classifier>
-            </properties>
-        </profile>
-        <profile>
-            <id>linux</id>
-            <activation>
-                <os>
-                    <family>unix</family>
-                    <name>Linux</name>
-                </os>
-            </activation>
-            <properties>
-                <rocksdbjni.classifier>linux64</rocksdbjni.classifier>
-            </properties>
-        </profile>
-        <profile>
-            <id>windows</id>
-            <activation>
-                <os>
-                    <family>windows</family>
-                </os>
-            </activation>
-            <properties>
-                <rocksdbjni.classifier>win64</rocksdbjni.classifier>
-            </properties>
-        </profile>
-
         <!--
             Local TLS development. Generates a self-signed certificate if one is
             not already present, then leaves it alone on later runs:
