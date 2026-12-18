@@ -68,10 +68,23 @@ public record TinkarSearchQueryResponse(
 
                         @Schema(description = "Descriptions associated with this concept") Descriptions descriptions,
 
-                        @Schema(description = "STAMP version info") Stamp stamp) {
+                        @Schema(description = "STAMP version info") Stamp stamp,
+
+                        @Schema(description = "Whether the concept has children under the request's navigation "
+                                + "coordinate. Sent only by the children endpoint, so a navigator can mark a "
+                                + "leaf before it is opened; absent elsewhere.") Boolean hasChildren) {
 
             public SearchResult {
                 publicId = publicId == null ? null : List.copyOf(publicId);
+            }
+
+            /** A result that says nothing about its children, as every endpoint but children sends. */
+            public SearchResult(List<String> publicId, Descriptions descriptions, Stamp stamp) {
+                this(publicId, descriptions, stamp, null);
+            }
+
+            public SearchResult withHasChildren(boolean has) {
+                return new SearchResult(publicId, descriptions, stamp, has);
             }
         }
 

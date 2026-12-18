@@ -178,6 +178,55 @@ class KnowledgeGraphRestControllerTest {
         assertThat(childrenOf(MODEL_CONCEPT)).contains("A child from KnowledgeGraphRestControllerTest");
     }
 
+    // ── navigating: which children are leaves, and the line down to a concept ──
+
+    @Test
+    void getChildConcepts_marksEachChildWithWhetherItHasChildren() {
+        DescendantOperationResponse leaf = ok(controller.createAndAddDescendant(MODEL_CONCEPT,
+                "A leaf from KnowledgeGraphRestControllerTest"));
+        assertThat(leaf.success()).as(leaf.errorMessage()).isTrue();
+
+        List<TinkarSearchQueryResponse.SearchResult> underRoot = ok(controller.getChildConcepts(ROOT,
+                null, null, null, null, null, null, null)).results();
+        List<TinkarSearchQueryResponse.SearchResult> underModelConcept = ok(controller.getChildConcepts(MODEL_CONCEPT,
+                null, null, null, null, null, null, null)).results();
+
+        assertThat(underRoot).isNotEmpty().allSatisfy(child -> assertThat(child.hasChildren()).isNotNull());
+        assertThat(underRoot)
+                .filteredOn(child -> child.publicId().contains(MODEL_CONCEPT))
+                .singleElement()
+                .satisfies(modelConcept -> assertThat(modelConcept.hasChildren()).isTrue());
+        assertThat(underModelConcept)
+                .filteredOn(child -> child.publicId().contains(leaf.descendantConceptId()))
+                .singleElement()
+                .satisfies(newLeaf -> assertThat(newLeaf.hasChildren()).isFalse());
+    }
+
+    @Test
+    void getLineage_runsFromTheRootDownToTheConcept_eachAChildOfTheOneBefore() {
+        TinkarSearchQueryResponse line = ok(controller.getLineage(SOLOR_MODULE,
+                null, null, null, null, null, null, null));
+
+        assertThat(line.success()).as(line.errorMessage()).isTrue();
+        List<String> ids = line.results().stream().map(result -> result.publicId().getFirst()).toList();
+        assertThat(ids).hasSizeGreaterThan(2).startsWith(ROOT).endsWith(SOLOR_MODULE).doesNotHaveDuplicates();
+        for (int i = 1; i < ids.size(); i++) {
+            String parent = ids.get(i - 1);
+            assertThat(ok(controller.getChildConcepts(parent, null, null, null, null, null, null, null)).results())
+                    .as("children of %s", parent)
+                    .extracting(child -> child.publicId().getFirst())
+                    .contains(ids.get(i));
+        }
+        assertThat(line.results()).allSatisfy(result -> assertThat(result.hasChildren()).isNull());
+    }
+
+    @Test
+    void getLineage_ofTheRoot_isTheRootAlone() {
+        TinkarSearchQueryResponse line = ok(controller.getLineage(ROOT, null, null, null, null, null, null, null));
+
+        assertThat(line.results()).extracting(result -> result.publicId().getFirst()).containsExactly(ROOT);
+    }
+
     @Test
     void removeDescendant_aConceptThatIsNotAChildOfIt_isRefused() {
         DescendantOperationResponse removed = ok(controller.removeDescendant(MODEL_CONCEPT, ROOT));
