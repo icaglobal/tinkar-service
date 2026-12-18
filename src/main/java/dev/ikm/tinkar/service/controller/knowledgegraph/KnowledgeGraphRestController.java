@@ -163,7 +163,44 @@ public class KnowledgeGraphRestController {
             @Parameter(description = "Ordered UUIDs of module concepts for priority") @RequestParam(required = false) List<String> modulePriority,
             @Parameter(description = "Navigation premise type: STATED or INFERRED") @RequestParam(required = false) PremiseType premiseType) {
         ViewCalculatorWithCache calc = buildCalculator(allowedStates, positionTime, positionPath, modules, excludedModules, modulePriority, premiseType, null);
-        return ResponseEntity.ok(ProtoConversionUtils.toDto(tinkarService.getChildConcepts(conceptId, calc)));
+        return ResponseEntity.ok(withChildFlags(ProtoConversionUtils.toDto(tinkarService.getChildConcepts(conceptId, calc)), calc));
+    }
+
+    /** Marks each child with whether it has children of its own, under the same view. */
+    private TinkarSearchQueryResponse withChildFlags(TinkarSearchQueryResponse children, ViewCalculatorWithCache calc) {
+        if (children.results() == null) {
+            return children;
+        }
+        List<TinkarSearchQueryResponse.SearchResult> flagged = children.results().stream()
+                .map(child -> child.publicId() == null || child.publicId().isEmpty()
+                        ? child
+                        : child.withHasChildren(tinkarService.hasChildren(child.publicId().getFirst(), calc)))
+                .toList();
+        return new TinkarSearchQueryResponse(children.query(), children.totalCount(), flagged,
+                children.success(), children.errorMessage(), children.createdAt());
+    }
+
+    @Operation(summary = "Get the line of concepts from the root down to a concept",
+            description = "Root first and the concept last, so a navigator can open its tree to the concept. " +
+                    "Where a concept has several parents, the first in sorted order is followed. A concept " +
+                    "that does not reach the root answers the line as far as it goes. " +
+                    "The premiseType parameter controls whether STATED (authored) or INFERRED (classified) IS-A relationships are used.")
+    @ApiResponses(value = {
+            @ApiResponse(responseCode = "200", description = "Lineage retrieved successfully"),
+            @ApiResponse(responseCode = "400", description = "Invalid concept ID parameter")
+    })
+    @GetMapping("/lineage")
+    public ResponseEntity<TinkarSearchQueryResponse> getLineage(
+            @Parameter(description = "Concept ID (UUID)", required = true, example = "f6978e15-e169-58c2-a93d-eac1511974da") @RequestParam("conceptId") String conceptId,
+            @Parameter(description = "Allowed states: ACTIVE, INACTIVE, or ACTIVE_AND_INACTIVE") @RequestParam(required = false) String allowedStates,
+            @Parameter(description = "Position time as epoch milliseconds (null = latest)") @RequestParam(required = false) Long positionTime,
+            @Parameter(description = "UUID of the path concept") @RequestParam(required = false) String positionPath,
+            @Parameter(description = "UUIDs of module concepts to include") @RequestParam(required = false) List<String> modules,
+            @Parameter(description = "UUIDs of module concepts to exclude") @RequestParam(required = false) List<String> excludedModules,
+            @Parameter(description = "Ordered UUIDs of module concepts for priority") @RequestParam(required = false) List<String> modulePriority,
+            @Parameter(description = "Navigation premise type: STATED or INFERRED") @RequestParam(required = false) PremiseType premiseType) {
+        ViewCalculatorWithCache calc = buildCalculator(allowedStates, positionTime, positionPath, modules, excludedModules, modulePriority, premiseType, null);
+        return ResponseEntity.ok(ProtoConversionUtils.toDto(tinkarService.getLineage(conceptId, calc)));
     }
 
     @Operation(summary = "Get all descendant concepts",

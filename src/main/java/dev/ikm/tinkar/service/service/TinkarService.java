@@ -59,6 +59,27 @@ public interface TinkarService {
     TinkarSearchQueryResponse getDescendantConcepts(String conceptId);
 
     /**
+     * Whether a concept has children under the view's navigation coordinate, so a navigator can mark
+     * it as a leaf before it is opened.
+     * @param conceptId The public ID (UUID) of the concept
+     * @param viewCalculator The view calculator with coordinate overrides
+     * @return true when the concept has at least one child
+     */
+    boolean hasChildren(String conceptId, ViewCalculatorWithCache viewCalculator);
+
+    /**
+     * One line of concepts from the root down to a concept, root first and the concept last, so a
+     * navigator can open its tree to it. Where a concept has several parents, the first in the
+     * navigation calculator's sorted order is followed. A concept that does not reach the root (an
+     * orphan, or a cycle in the data) answers the line as far as it goes, so its first concept is
+     * then not the root.
+     * @param conceptId The public ID (UUID) of the concept
+     * @param viewCalculator The view calculator with coordinate overrides
+     * @return TinkarSearchQueryResponse with the concepts in order, root first
+     */
+    TinkarSearchQueryResponse getLineage(String conceptId, ViewCalculatorWithCache viewCalculator);
+
+    /**
      * Gets all descendant concepts (full subtree) using the specified view calculator for coordinate resolution.
      * The navigation coordinate (premise type) controls whether stated or inferred relationships are used.
      * @param conceptId The public ID (UUID) of the parent concept

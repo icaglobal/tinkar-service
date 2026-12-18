@@ -597,6 +597,43 @@ public class TinkarServiceImpl implements TinkarService {
     }
 
     @Override
+    public boolean hasChildren(String conceptId, ViewCalculatorWithCache viewCalculator) {
+        ViewCalculatorWithCache calc = resolveCalculator(viewCalculator);
+        ConceptFacade concept = EntityProxy.Concept.make(primitive.getPublicId(conceptId));
+        return !calc.navigationCalculator().childrenOf(concept).isEmpty();
+    }
+
+    @Override
+    public TinkarSearchQueryResponse getLineage(String conceptId, ViewCalculatorWithCache viewCalculator) {
+        ViewCalculatorWithCache calc = resolveCalculator(viewCalculator);
+        try {
+            long nid = EntityProxy.Concept.make(primitive.getPublicId(conceptId)).nid();
+            long root = KernelConcept.ROOT_VERTEX.nid();
+            // Walked from the concept up, then reversed: root first.
+            List<Long> line = new ArrayList<>();
+            Set<Long> seen = new HashSet<>();
+            while (seen.add(nid)) {
+                line.add(nid);
+                if (nid == root) {
+                    break;
+                }
+                var parents = calc.navigationCalculator().sortedParentsOf(nid);
+                if (parents.isEmpty()) {
+                    break;
+                }
+                nid = parents.get(0);
+            }
+            Collections.reverse(line);
+            List<TinkarSearchResult> results = line.stream()
+                    .map(each -> publicIdToSearchResult(PrimitiveData.publicId(each), calc))
+                    .toList();
+            return buildSuccessResponse(conceptId, results);
+        } catch (Exception e) {
+            return buildErrorResponse(conceptId, e.getMessage());
+        }
+    }
+
+    @Override
     public TinkarSearchQueryResponse getDescendantConcepts(String conceptId, ViewCalculatorWithCache viewCalculator) {
         ViewCalculatorWithCache calc = resolveCalculator(viewCalculator);
         try {
