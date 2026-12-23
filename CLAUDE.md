@@ -20,7 +20,7 @@ repository of the nearest `.mvn` root, and this subproject's own one goes stale
 ## Key Facts
 
 - GroupId: `dev.ikm.tinkar`
-- Version: `1.0.5-SNAPSHOT`
+- Version: `1.0.6-SNAPSHOT`
 - Uses `--enable-preview` (Java 27)
 - BOM: imports `dev.ikm.ike:ike-bom` for dependency version management
 
