@@ -126,6 +126,12 @@ public class TinkarServiceImpl implements TinkarService {
     }
 
     /**
+     * What a client is told of a failure inside this server. An exception's own text can name files on
+     * the server's disk, so it goes only to the log.
+     */
+    static final String SERVER_PROBLEM = "There was a problem on the server.";
+
+    /**
      * Returns the provided calculator if non-null, otherwise the server default.
      */
     private ViewCalculatorWithCache resolveCalculator(ViewCalculatorWithCache provided) {
@@ -204,10 +210,10 @@ public class TinkarServiceImpl implements TinkarService {
                 return ConceptSearchResponse.empty(query);
             }
             log.error("Error in conceptSearchWithSort for query '{}': {}", query, e.getMessage(), e);
-            return ConceptSearchResponse.error(query, e.getMessage());
+            return ConceptSearchResponse.error(query, SERVER_PROBLEM);
         } catch (Exception e) {
             log.error("Error in conceptSearchWithSort for query '{}': {}", query, e.getMessage(), e);
-            return ConceptSearchResponse.error(query, e.getMessage());
+            return ConceptSearchResponse.error(query, SERVER_PROBLEM);
         }
     }
 
@@ -1784,6 +1790,7 @@ public class TinkarServiceImpl implements TinkarService {
                     // Collect entity refs from field values so the client can resolve publicId()
                     collectPublicIdRefs(v.fieldValues(), referencedNids);
                 });
+                addDialects(builder, transformer, includedNids, stampNids, semantic);
             }
 
             // 3. Fetch pattern entities referenced by the semantics.
@@ -1815,9 +1822,7 @@ public class TinkarServiceImpl implements TinkarService {
                     List<SemanticEntity<SemanticEntityVersion>> patDescSemantics = EntityService.get()
                             .semanticsForComponentOfPattern(patternNid, KernelPattern.DESCRIPTION_PATTERN.nid()).toList();
                     for (SemanticEntity<SemanticEntityVersion> descSem : patDescSemantics) {
-                        if (includedNids.contains(descSem.nid())) continue;
-                        addToResponse(builder, transformer, includedNids, descSem);
-                        descSem.versions().forEach(v -> stampNids.add(v.stampNid()));
+                        addDescription(builder, transformer, includedNids, stampNids, descSem);
                     }
                 }
             }
@@ -1849,9 +1854,7 @@ public class TinkarServiceImpl implements TinkarService {
                 List<SemanticEntity<SemanticEntityVersion>> descSemantics =
                         EntityService.get().semanticsForComponent(refNid).toList();
                 for (SemanticEntity<SemanticEntityVersion> descSem : descSemantics) {
-                    if (includedNids.contains(descSem.nid())) continue;
-                    addToResponse(builder, transformer, includedNids, descSem);
-                    descSem.versions().forEach(v -> descStampNids.add(v.stampNid()));
+                    addDescription(builder, transformer, includedNids, descStampNids, descSem);
                 }
             }
 
@@ -1883,6 +1886,7 @@ public class TinkarServiceImpl implements TinkarService {
                 }));
             }
             Set<Long> navStampNids = new HashSet<>();
+            boolean neighborDialects = navNeighborNids.size() <= NEIGHBORS_SENT_WITH_DIALECTS;
             for (long neighborNid : navNeighborNids) {
                 if (includedNids.contains(neighborNid)) continue;
                 Entity<?> neighborEntity = EntityHandle.get(neighborNid).orNull();
@@ -1896,6 +1900,9 @@ public class TinkarServiceImpl implements TinkarService {
                     if (includedNids.contains(descSem.nid())) continue;
                     addToResponse(builder, transformer, includedNids, descSem);
                     descSem.versions().forEach(v -> navStampNids.add(v.stampNid()));
+                    if (neighborDialects) {
+                        addDialects(builder, transformer, includedNids, navStampNids, descSem);
+                    }
                 }
             }
             for (long navStampNid : navStampNids) {
@@ -1955,11 +1962,10 @@ public class TinkarServiceImpl implements TinkarService {
                     .flatMap(pattern -> EntityService.get().semanticsForComponentOfPattern(nid, pattern.nid()))
                     .toList();
             for (SemanticEntity<SemanticEntityVersion> descriptionEntity : descriptions) {
-                if (includedNids.contains(descriptionEntity.nid())) {
-                    continue;
-                }
-                addToResponse(builder, transformer, includedNids, descriptionEntity);
-                descriptionEntity.versions().forEach(v -> stampNids.add(v.stampNid()));
+                addDescription(builder, transformer, includedNids, stampNids, descriptionEntity);
+            }
+            if (entity instanceof SemanticEntity<?> semantic) {
+                addDialects(builder, transformer, includedNids, stampNids, semantic);
             }
 
             for (long stampNid : stampNids) {
@@ -2215,12 +2221,55 @@ public class TinkarServiceImpl implements TinkarService {
         addToResponse(builder, transformer, includedNids, entity);
         entity.versions().forEach(v -> stampNids.add(v.stampNid()));
         EntityService.get().semanticsForComponentOfPattern(entity.nid(), KernelPattern.DESCRIPTION_PATTERN.nid())
-                .forEach(description -> {
-                    if (!includedNids.contains(description.nid())) {
-                        addToResponse(builder, transformer, includedNids, description);
-                        description.versions().forEach(v -> stampNids.add(v.stampNid()));
-                    }
+                .forEach(description -> addDescription(builder, transformer, includedNids, stampNids, description));
+    }
+
+    /**
+     * Most parents and children {@link #loadConceptEntityGraph} sends the dialects of. A concept may
+     * have tens of thousands of children, whose names alone come near the largest reply a client takes;
+     * past this number their names go without, and a client names them as if no dialect were preferred.
+     */
+    static final int NEIGHBORS_SENT_WITH_DIALECTS = 5_000;
+
+    /** Adds a semantic of a component and, when it is a description, its dialects, collecting their stamps. */
+    private void addDescription(TinkarConceptEntityResponse.Builder builder,
+                                EntityToTinkarSchemaTransformer transformer,
+                                Set<Long> includedNids, Set<Long> stampNids,
+                                SemanticEntity<? extends SemanticEntityVersion> description) {
+        if (includedNids.contains(description.nid())) {
+            return;
+        }
+        addToResponse(builder, transformer, includedNids, description);
+        description.versions().forEach(v -> stampNids.add(v.stampNid()));
+        addDialects(builder, transformer, includedNids, stampNids, description);
+    }
+
+    /**
+     * Adds the dialects of a description: the semantics that say how acceptable it is in one.
+     * A client picks the name to show by them, and does not ask for them itself, since that would be a
+     * call for every name it shows. Nothing is added for a semantic that is not a description.
+     */
+    private void addDialects(TinkarConceptEntityResponse.Builder builder,
+                             EntityToTinkarSchemaTransformer transformer,
+                             Set<Long> includedNids, Set<Long> stampNids,
+                             SemanticEntity<? extends SemanticEntityVersion> description) {
+        if (description.patternNid() != KernelPattern.DESCRIPTION_PATTERN.nid()) {
+            return;
+        }
+        EntityService.get().semanticsForComponent(description.nid())
+                .filter(semantic -> !includedNids.contains(semantic.nid()) && isDialect(semantic))
+                .forEach(dialect -> {
+                    addToResponse(builder, transformer, includedNids, dialect);
+                    dialect.versions().forEach(v -> stampNids.add(v.stampNid()));
                 });
+    }
+
+    /** Whether a semantic is of a dialect's pattern: one with a field for a description's acceptability. */
+    private static boolean isDialect(SemanticEntity<SemanticEntityVersion> semantic) {
+        return EntityHandle.get(semantic.patternNid()).orNull() instanceof PatternEntity<?> pattern
+                && pattern.versions().anySatisfy(version -> version instanceof PatternEntityVersion definition
+                && definition.fieldDefinitions().anySatisfy(
+                        field -> field.purposeNid() == KernelConcept.DESCRIPTION_ACCEPTABILITY.nid()));
     }
 
     /** Adds the stamps in {@code stampNids} not already in the response. */
@@ -3279,10 +3328,10 @@ public class TinkarServiceImpl implements TinkarService {
                     .setCreatedAt(commitTime)
                     .build();
         } catch (Exception e) {
-            log.error("Commit of {} entities failed: {}", entities.size(), e.getMessage(), e);
+            log.error("Commit '{}' of {} entities failed: {}", name, entities.size(), e.getMessage(), e);
             return CommitEntitiesResponse.newBuilder()
                     .setSuccess(false)
-                    .setErrorMessage(e.getMessage() == null ? e.toString() : e.getMessage())
+                    .setErrorMessage(SERVER_PROBLEM)
                     .setCreatedAt(System.currentTimeMillis())
                     .build();
         }
